@@ -329,7 +329,11 @@ function renderConnection() {
     badge.textContent = 'متصل';
     dot.className = 'status-dot online';
     chipText.textContent = 'واتساب متصل';
-    detail.textContent = 'البوت جاهز لإرسال الرسائل والصور والفيديوهات تلقائيًا';
+    const pendingCount = Number(wa.pendingAutoRepliesCount || 0);
+    detail.textContent =
+      pendingCount > 0
+        ? `البوت جاهز — ${pendingCount} محادثة بانتظار ردّك قبل الرد التلقائي`
+        : 'البوت جاهز لإرسال الرسائل والصور والفيديوهات تلقائيًا';
     connectedPanel.classList.remove('hidden');
     const name = wa.user?.name || 'حساب واتساب متصل';
     $('account-name').textContent = name;
@@ -578,6 +582,10 @@ function renderSettingsForm() {
   $('set-timezone').value = s.timezone || 'Africa/Cairo';
   $('set-country-code').value = s.default_country_code || '20';
   $('set-global-cooldown').value = s.global_cooldown_seconds ?? 8;
+  $('set-reply-delay').value = s.reply_delay_minutes ?? 4;
+  $('set-delay-applies-to').value = s.delay_applies_to === 'ai_only' ? 'ai_only' : 'all';
+  $('set-skip-personal').checked = Boolean(s.skip_personal_requests);
+  $('set-skip-keywords').value = Array.isArray(s.skip_keywords) ? s.skip_keywords.join('، ') : '';
   $('set-qr-enabled').checked = Boolean(s.quick_replies_enabled);
   $('set-ignore-groups').checked = Boolean(s.ignore_groups_for_auto_reply);
   $('set-commands-enabled').checked = Boolean(s.commands_enabled);
@@ -1221,7 +1229,14 @@ function bindEvents() {
         }),
       });
       if (!res.actions || !res.actions.length) {
-        out.innerHTML = `<div>مفيش قاعدة مطابقة للرسالة دي (السبب: <code>${escapeHtml(res.reason)}</code>).</div>`;
+        if (res.reason === 'personal_request') {
+          const kw = res.matchedSkipKeyword ? ` (الكلمة: <code>${escapeHtml(res.matchedSkipKeyword)}</code>)` : '';
+          out.innerHTML = `<span class="badge badge-warn">تم التخطي — طلب/أمر شخصي</span><div style="margin-top:6px">البوت مش هيرد على الرسالة دي لأنها فيها طلب أو أمر موجه لك شخصيًا${kw}.</div>`;
+        } else if (res.reason === 'ai_skipped_personal') {
+          out.innerHTML = `<span class="badge badge-warn">تم التخطي — بالذكاء الاصطناعي</span><div style="margin-top:6px">الذكاء الاصطناعي اعتبر الرسالة أمرًا أو طلبًا شخصيًا موجهًا لك فاختار عدم الرد.</div>`;
+        } else {
+          out.innerHTML = `<div>مفيش قاعدة مطابقة للرسالة دي (السبب: <code>${escapeHtml(res.reason)}</code>).</div>`;
+        }
         return;
       }
       out.innerHTML = res.actions
@@ -1266,6 +1281,10 @@ function bindEvents() {
       timezone: $('set-timezone').value,
       default_country_code: $('set-country-code').value.trim(),
       global_cooldown_seconds: Number($('set-global-cooldown').value) || 0,
+      reply_delay_minutes: $('set-reply-delay').value.trim() === '' ? 4 : Number($('set-reply-delay').value),
+      delay_applies_to: $('set-delay-applies-to').value,
+      skip_personal_requests: $('set-skip-personal').checked,
+      skip_keywords: $('set-skip-keywords').value,
       quick_replies_enabled: $('set-qr-enabled').checked,
       ignore_groups_for_auto_reply: $('set-ignore-groups').checked,
       commands_enabled: $('set-commands-enabled').checked,

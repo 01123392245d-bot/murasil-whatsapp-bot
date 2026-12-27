@@ -90,6 +90,8 @@ export async function handleSelfChatCommand(rawText, { scheduler } = {}) {
         `• ردود سريعة مفعلة: ${activeReplies}`,
         `• رسالة الترحيب: ${settings.welcome_enabled ? '✅ مفعلة' : '❌ متوقفة'}`,
         `• الذكاء الاصطناعي: ${isAiConfigured(settings) ? `✅ مفعل (${settings.ai_provider})` : '⚪ غير مفعل'}`,
+        `• انتظار ردّك الأول: ${Number(settings.reply_delay_minutes || 0) > 0 ? `${settings.reply_delay_minutes} د` : 'فوري'}`,
+        `• تخطي الطلبات الشخصية: ${settings.skip_personal_requests ? '✅ مفعل' : '❌ متوقف'}`,
         `• المنطقة الزمنية: ${settings.timezone}`,
       ].join('\n');
     }

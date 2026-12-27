@@ -21,7 +21,7 @@ import { config } from './config.js';
 import { baileysLogger, recordActivity } from './logger.js';
 import { emitEvent } from './events.js';
 import { upsertContact, addMessageLog, getContact, getAllSettings } from './db.js';
-import { processIncomingMessage } from './replyEngine.js';
+import { processIncomingMessage, matchPersonalRequestKeyword } from './replyEngine.js';
 import { handleSelfChatCommand } from './commands.js';
 import { normalizePhoneDigits } from './validation.js';
 import { resolveSafeMediaPath, inferMimeFromFilename } from './media.js';
@@ -77,6 +77,9 @@ export class WhatsAppService {
     // حفظ IDs الرسائل التي أرسلها البوت لمنع أي loop
     this.botSentIds = new Set();
 
+    // طابور الردود المؤجلة بانتظار رد صاحب الرقم أولًا (chatJid -> entry)
+    this.pendingAutoReplies = new Map();
+
     // طابور إرسال تسلسلي لتقليل خطر الحظر وتفادي الاندفاع المتزامن
     this.sendQueue = Promise.resolve();
     this.lastSentAt = 0;
@@ -95,6 +98,7 @@ export class WhatsAppService {
       user: this.user,
       lastError: this.lastError,
       reconnectAttempts: this.reconnectAttempts,
+      pendingAutoRepliesCount: this.pendingAutoReplies.size,
     };
   }
 
@@ -394,6 +398,7 @@ export class WhatsAppService {
     if (this.botSentIds.has(msg.key.id)) return;
 
     const remoteJid = msg.key.remoteJid;
+    const remoteJidAlt = msg.key.remoteJidAlt || '';
     if (
       isJidStatusBroadcast(remoteJid) ||
       isJidBroadcast(remoteJid) ||
@@ -405,30 +410,34 @@ export class WhatsAppService {
     }
 
     const text = extractMessageText(msg.message).trim();
-    if (!text) return;
-
     const isGroup = Boolean(isJidGroup(remoteJid));
     const senderName = msg.pushName || getContact(remoteJid)?.name || '';
 
-    // حفظ جهة الاتصال عند استقبال رسالة
-    if (!isGroup && !msg.key.fromMe) {
-      const phone = msg.key.remoteJidAlt?.endsWith('@s.whatsapp.net')
-        ? msg.key.remoteJidAlt.split('@')[0]
-        : remoteJid.endsWith('@s.whatsapp.net')
-          ? remoteJid.split('@')[0]
-          : '';
-      upsertContact({ jid: remoteJid, name: senderName, isGroup: false, phone });
-    }
-
-    // 1) إذا كانت رسالة من المستخدم نفسه في محادثة "نفسي" -> فحص الأوامر النصية
+    // 1) رسالة من المستخدم نفسه (بشري وليس البوت)
     if (msg.key.fromMe) {
-      if (this._isSelfChat(msg) && (text.startsWith('!') || text.startsWith('/'))) {
+      // لو المستخدم ردّ يدويًا (حتى بصورة أو فويس)، الغِ أي رد تلقائي مؤجل لنفس المحادثة فورًا
+      if (!this._isSelfChat(msg)) {
+        this._cancelPendingAutoReply([remoteJid, remoteJidAlt], 'تم إلغاء الرد المؤجل لأنك ردّيت بنفسك');
+      }
+      if (text && this._isSelfChat(msg) && (text.startsWith('!') || text.startsWith('/'))) {
         const reply = await handleSelfChatCommand(text, { scheduler: this.scheduler });
         if (reply) {
           await this.sendMessage(remoteJid, reply, { source: 'command', chatName: 'أوامر البوت', skipDelay: true });
         }
       }
       return;
+    }
+
+    if (!text) return;
+
+    // حفظ جهة الاتصال عند استقبال رسالة
+    if (!isGroup) {
+      const phone = remoteJidAlt.endsWith('@s.whatsapp.net')
+        ? remoteJidAlt.split('@')[0]
+        : remoteJid.endsWith('@s.whatsapp.net')
+          ? remoteJid.split('@')[0]
+          : '';
+      upsertContact({ jid: remoteJid, name: senderName, isGroup: false, phone });
     }
 
     // تسجيل الرسالة الواردة
@@ -441,15 +450,97 @@ export class WhatsAppService {
       status: 'received',
     });
 
-    // 2) معالجة الرد التلقائي (ردود سريعة + ترحيب + ذكاء اصطناعي)
-    const { actions } = await processIncomingMessage({
+    // 2) التحقق من إعداد تأخير الرد التلقائي (انتظار ردّ صاحب الرقم أولًا)
+    const settings = getAllSettings();
+    if (settings.bot_paused) return;
+    const ignored = Array.isArray(settings.ignored_jids) ? settings.ignored_jids : [];
+    if (ignored.includes(remoteJid)) return;
+    if (isGroup && settings.ignore_groups_for_auto_reply) return;
+
+    if (settings.skip_personal_requests) {
+      const matchedSkip = matchPersonalRequestKeyword(text, settings.skip_keywords);
+      if (matchedSkip) {
+        this._cancelPendingAutoReply([remoteJid, remoteJidAlt], `تم إلغاء الرد المؤجل (طلب/أمر شخصي: ${matchedSkip})`);
+        recordActivity('info', 'replies', `تم تخطي الرد على ${senderName || remoteJid} (طلب/أمر شخصي: ${matchedSkip})`);
+        return;
+      }
+    }
+
+    const delayMinutes = Math.max(0, Number(settings.reply_delay_minutes || 0));
+    const delayMs = Math.round(delayMinutes * 60_000);
+    const delayAppliesTo = settings.delay_applies_to === 'ai_only' ? 'ai_only' : 'all';
+
+    if (delayMs > 0) {
+      if (delayAppliesTo === 'ai_only') {
+        const immediate = await processIncomingMessage({
+          chatJid: remoteJid,
+          senderName,
+          text,
+          isGroup,
+          dryRun: false,
+          mode: 'non_ai_only',
+        });
+        if (immediate.reason === 'personal_request') {
+          this._cancelPendingAutoReply([remoteJid, remoteJidAlt], `تم إلغاء الرد المؤجل (طلب/أمر شخصي: ${immediate.matchedSkipKeyword})`);
+          recordActivity('info', 'replies', `تم تخطي الرد على ${senderName || remoteJid} (طلب/أمر شخصي: ${immediate.matchedSkipKeyword})`);
+          return;
+        }
+        await this._sendActions(remoteJid, senderName, immediate.actions, msg);
+        // لو طابق رد سريع والـ AI مقتصر على fallback، لا داعي للانتظار ونلغي أي رد ذكاء مؤجل قديم
+        if (immediate.matchedQuickReply && settings.ai_fallback_only) {
+          this._cancelPendingAutoReply([remoteJid, remoteJidAlt]);
+          return;
+        }
+        this._queueDelayedAutoReply({
+          chatJid: remoteJid,
+          altJid: remoteJidAlt,
+          senderName,
+          isGroup,
+          text,
+          msg,
+          delayMs,
+          mode: 'ai_only',
+          skipQuickReplyCheck: true,
+        });
+        return;
+      }
+
+      // delay_applies_to === 'all': ننتظر المدة كاملة لكل الردود التلقائية
+      this._queueDelayedAutoReply({
+        chatJid: remoteJid,
+        altJid: remoteJidAlt,
+        senderName,
+        isGroup,
+        text,
+        msg,
+        delayMs,
+        mode: 'all',
+        skipQuickReplyCheck: false,
+      });
+      return;
+    }
+
+    // 3) الرد الفوري عندما reply_delay_minutes = 0
+    const result = await processIncomingMessage({
       chatJid: remoteJid,
       senderName,
       text,
       isGroup,
       dryRun: false,
+      mode: 'all',
     });
+    if (result.reason === 'personal_request' || result.reason === 'ai_skipped_personal') {
+      recordActivity(
+        'info',
+        'replies',
+        `تم تخطي الرد على ${senderName || remoteJid} (طلب/أمر شخصي${result.matchedSkipKeyword ? `: ${result.matchedSkipKeyword}` : ''})`,
+      );
+      return;
+    }
+    await this._sendActions(remoteJid, senderName, result.actions, msg);
+  }
 
+  async _sendActions(remoteJid, senderName, actions = [], msg = undefined) {
     for (const action of actions) {
       await this.sendMessage(remoteJid, action.text, {
         source: action.source,
@@ -458,6 +549,92 @@ export class WhatsAppService {
         quoted: action.source === 'quick_reply' || action.source === 'ai' ? msg : undefined,
       });
     }
+  }
+
+  _queueDelayedAutoReply({ chatJid, altJid, senderName, isGroup, text, msg, delayMs, mode, skipQuickReplyCheck }) {
+    const existing = this.pendingAutoReplies.get(chatJid);
+    if (existing) {
+      existing.texts.push(text);
+      if (existing.texts.length > 5) existing.texts.shift();
+      existing.lastMsg = msg;
+      existing.senderName = senderName || existing.senderName;
+      if (altJid) existing.altJid = altJid;
+      return;
+    }
+
+    const entry = {
+      chatJid,
+      altJid: altJid || '',
+      senderName,
+      isGroup,
+      texts: [text],
+      lastMsg: msg,
+      mode,
+      skipQuickReplyCheck: Boolean(skipQuickReplyCheck),
+      timer: null,
+    };
+
+    entry.timer = setTimeout(async () => {
+      this.pendingAutoReplies.delete(chatJid);
+      emitEvent('whatsapp', this.getState());
+      if (this.shuttingDown || !this.isConnected()) return;
+      try {
+        const bundledText = entry.texts.join('\n');
+        const result = await processIncomingMessage({
+          chatJid: entry.chatJid,
+          senderName: entry.senderName,
+          text: bundledText,
+          isGroup: entry.isGroup,
+          dryRun: false,
+          mode: entry.mode,
+          skipQuickReplyCheck: entry.skipQuickReplyCheck,
+        });
+        if (result.reason === 'personal_request' || result.reason === 'ai_skipped_personal') {
+          recordActivity(
+            'info',
+            'replies',
+            `تم تخطي الرد المؤجل على ${entry.senderName || entry.chatJid} (طلب/أمر شخصي${result.matchedSkipKeyword ? `: ${result.matchedSkipKeyword}` : ''})`,
+          );
+          return;
+        }
+        await this._sendActions(entry.chatJid, entry.senderName, result.actions, entry.lastMsg);
+      } catch (err) {
+        recordActivity('error', 'whatsapp', `خطأ أثناء إرسال رد تلقائي مؤجل: ${err.message}`);
+      }
+    }, delayMs);
+
+    this.pendingAutoReplies.set(chatJid, entry);
+    emitEvent('whatsapp', this.getState());
+    const minsLabel = Math.round((delayMs / 60_000) * 10) / 10;
+    recordActivity('info', 'replies', `تم تأجيل الرد على ${senderName || chatJid} لمدة ${minsLabel} د بانتظار ردّك أولًا`);
+  }
+
+  _cancelPendingAutoReply(jids = [], logReason = '') {
+    const candidates = new Set(jids.filter(Boolean));
+    let cancelled = false;
+    for (const [key, entry] of this.pendingAutoReplies.entries()) {
+      const matches =
+        candidates.has(key) ||
+        (entry.altJid && candidates.has(entry.altJid)) ||
+        [...candidates].some((c) => areJidsSameUser(c, key) || (entry.altJid && areJidsSameUser(c, entry.altJid)));
+      if (matches) {
+        clearTimeout(entry.timer);
+        this.pendingAutoReplies.delete(key);
+        cancelled = true;
+        if (logReason) {
+          recordActivity('info', 'replies', `${logReason} (${entry.senderName || key})`);
+        }
+      }
+    }
+    if (cancelled) emitEvent('whatsapp', this.getState());
+    return cancelled;
+  }
+
+  _clearAllPendingAutoReplies() {
+    for (const entry of this.pendingAutoReplies.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.pendingAutoReplies.clear();
   }
 
   async syncGroups() {
@@ -579,6 +756,7 @@ export class WhatsAppService {
       }
     }
     fs.rmSync(config.authDir, { recursive: true, force: true });
+    this._clearAllPendingAutoReplies();
     this.reconnectAttempts = 0;
     this.pairingAutoRequested = false;
     this.pairingCode = null;
@@ -592,6 +770,7 @@ export class WhatsAppService {
 
   async shutdown() {
     this.shuttingDown = true;
+    this._clearAllPendingAutoReplies();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

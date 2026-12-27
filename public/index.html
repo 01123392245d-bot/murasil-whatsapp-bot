@@ -390,7 +390,27 @@
                   </label>
                 </div>
 
+                <div class="form-row">
+                  <label class="field">
+                    <span>انتظار ردّك قبل الرد التلقائي (دقيقة، 0 = فوري)</span>
+                    <input type="number" id="set-reply-delay" min="0" max="120" step="0.5" placeholder="4" />
+                  </label>
+                  <label class="field">
+                    <span>نطاق التأخير</span>
+                    <select id="set-delay-applies-to">
+                      <option value="all">كل الردود التلقائية (ترحيب + سريع + ذكي)</option>
+                      <option value="ai_only">الذكاء الاصطناعي فقط (السريع يرد فورًا)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <p class="muted">لو ردّيت بنفسك (نص أو فويس أو صورة) قبل انتهاء المدة، البوت بيلغي الرد التلقائي فورًا ومش هيتدخل في المحادثة.</p>
+
                 <div class="toggle-list">
+                  <label class="toggle-item">
+                    <span>تخطي الطلبات والأوامر الشخصية الموجهة لك (مثال: كلمني، ضروري، هات معاك)</span>
+                    <input type="checkbox" id="set-skip-personal" />
+                  </label>
                   <label class="toggle-item">
                     <span>تفعيل الردود السريعة بالكلمات المفتاحية</span>
                     <input type="checkbox" id="set-qr-enabled" />
@@ -404,6 +424,11 @@
                     <input type="checkbox" id="set-commands-enabled" />
                   </label>
                 </div>
+
+                <label class="field">
+                  <span>كلمات تخطي الطلبات الشخصية (افصل بفاصلة أو سطر جديد)</span>
+                  <textarea id="set-skip-keywords" rows="3" placeholder="كلمني، ضروري، عاجل، هات معاك، حولي"></textarea>
+                </label>
 
                 <label class="field">
                   <span>محادثات مستثناة من الرد التلقائي (JID كل سطر)</span>

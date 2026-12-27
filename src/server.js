@@ -469,6 +469,7 @@ export function createServer({ whatsapp, scheduler }) {
       'welcome_enabled',
       'quick_replies_enabled',
       'ignore_groups_for_auto_reply',
+      'skip_personal_requests',
       'ai_enabled',
       'ai_fallback_only',
     ];
@@ -508,6 +509,22 @@ export function createServer({ whatsapp, scheduler }) {
     }
     if (body.global_cooldown_seconds !== undefined) {
       patch.global_cooldown_seconds = Math.max(0, Math.min(3600, Number(body.global_cooldown_seconds) || 0));
+    }
+    if (body.reply_delay_minutes !== undefined) {
+      const mins = Number(body.reply_delay_minutes);
+      patch.reply_delay_minutes = Number.isFinite(mins) ? Math.max(0, Math.min(120, Math.round(mins * 10) / 10)) : 4;
+    }
+    if (body.delay_applies_to && ['all', 'ai_only'].includes(body.delay_applies_to)) {
+      patch.delay_applies_to = body.delay_applies_to;
+    }
+    if (body.skip_keywords !== undefined) {
+      patch.skip_keywords = Array.isArray(body.skip_keywords)
+        ? body.skip_keywords.map((v) => String(v).trim()).filter(Boolean).slice(0, 100)
+        : String(body.skip_keywords)
+            .split(/[,،\n]/)
+            .map((v) => v.trim())
+            .filter(Boolean)
+            .slice(0, 100);
     }
     if (body.ignored_jids !== undefined) {
       patch.ignored_jids = Array.isArray(body.ignored_jids)

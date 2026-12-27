@@ -26,9 +26,11 @@ import {
   getPublicSettings,
   getDashboardStats,
 } from '../src/db.js';
-import { matchQuickReplyRule, processIncomingMessage } from '../src/replyEngine.js';
+import { matchQuickReplyRule, matchPersonalRequestKeyword, processIncomingMessage } from '../src/replyEngine.js';
+import { isAiSkipResponse } from '../src/aiService.js';
 import { handleSelfChatCommand } from '../src/commands.js';
 import { MessageScheduler } from '../src/scheduler.js';
+import { WhatsAppService } from '../src/whatsapp.js';
 import { createServer } from '../src/server.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'murasil-test-'));
@@ -392,3 +394,206 @@ test('Media uploads (image & video), pairing code API, media-only schedules/repl
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('personal request skip filter and AI [SKIP] sentinel suppress auto-replies properly', async () => {
+  const pubDefaults = getPublicSettings();
+  assert.equal(pubDefaults.reply_delay_minutes, 4);
+  assert.equal(pubDefaults.delay_applies_to, 'all');
+  assert.equal(pubDefaults.skip_personal_requests, true);
+  assert.ok(Array.isArray(pubDefaults.skip_keywords) && pubDefaults.skip_keywords.length >= 10);
+
+  assert.equal(matchPersonalRequestKeyword('كلمني ضروري لما تفضى', pubDefaults.skip_keywords), 'كلمني');
+  assert.equal(matchPersonalRequestKeyword('هات معاك عيش وانت راجع', pubDefaults.skip_keywords), 'هات معاك');
+  assert.equal(matchPersonalRequestKeyword('ممكن تحولى المبلغ؟', pubDefaults.skip_keywords), 'حولي');
+  assert.equal(matchPersonalRequestKeyword('السعر كام لو سمحت؟', pubDefaults.skip_keywords), null);
+
+  assert.equal(isAiSkipResponse('[SKIP]'), true);
+  assert.equal(isAiSkipResponse('  [skip]  '), true);
+  assert.equal(isAiSkipResponse('السعر 500 جنيه'), false);
+
+  setSettings({
+    welcome_enabled: true,
+    quick_replies_enabled: true,
+    skip_personal_requests: true,
+    global_cooldown_seconds: 0,
+  });
+
+  // Even when a quick reply keyword ('العنوان') appears alongside a personal request ('كلمني'), skip everything
+  const skipped = await processIncomingMessage({
+    chatJid: '201000000099@s.whatsapp.net',
+    senderName: 'أحمد',
+    text: 'ابعتلي العنوان وكلمني ضروري',
+    isGroup: false,
+  });
+  assert.equal(skipped.actions.length, 0);
+  assert.equal(skipped.reason, 'personal_request');
+  assert.ok(skipped.matchedSkipKeyword);
+
+  // mode: 'ai_only' does not return quick reply or welcome actions
+  const aiOnlyRes = await processIncomingMessage({
+    chatJid: '201000000098@s.whatsapp.net',
+    senderName: 'أحمد',
+    text: 'مكانكم فين؟',
+    isGroup: false,
+    mode: 'ai_only',
+    skipQuickReplyCheck: true,
+  });
+  assert.equal(aiOnlyRes.actions.length, 0);
+
+  // !حالة displays delay and personal-request skip state
+  const statusText = await handleSelfChatCommand('!حالة');
+  assert.match(statusText, /انتظار ردّك الأول: 4 د/);
+  assert.match(statusText, /تخطي الطلبات الشخصية: ✅ مفعل/);
+});
+
+test('WhatsAppService delays auto-replies, bundles consecutive messages, and cancels on human reply or personal request', async () => {
+  const sent = [];
+  const wa = new WhatsAppService();
+  wa.isConnected = () => true;
+  wa.user = { id: '201099999999@s.whatsapp.net', phone: '201099999999' };
+  wa.sendMessage = async (jid, text, opts) => {
+    sent.push({ jid, text, source: opts?.source });
+  };
+
+  setSettings({
+    welcome_enabled: false,
+    quick_replies_enabled: true,
+    skip_personal_requests: true,
+    global_cooldown_seconds: 0,
+    reply_delay_minutes: 1,
+    delay_applies_to: 'all',
+  });
+
+  try {
+    // 1) Queue two consecutive texts and verify only one bundled timer exists
+    wa._queueDelayedAutoReply({
+      chatJid: '1234567890@lid',
+      altJid: '201011111111@s.whatsapp.net',
+      senderName: 'محمود',
+      isGroup: false,
+      text: 'سلام عليكم',
+      msg: { key: { remoteJid: '1234567890@lid', fromMe: false } },
+      delayMs: 80,
+      mode: 'all',
+      skipQuickReplyCheck: false,
+    });
+    wa._queueDelayedAutoReply({
+      chatJid: '1234567890@lid',
+      altJid: '201011111111@s.whatsapp.net',
+      senderName: 'محمود',
+      isGroup: false,
+      text: 'مكانكم فين؟',
+      msg: { key: { remoteJid: '1234567890@lid', fromMe: false } },
+      delayMs: 80,
+      mode: 'all',
+      skipQuickReplyCheck: false,
+    });
+    assert.equal(wa.getState().pendingAutoRepliesCount, 1);
+
+    // Wait for timer to fire -> bundled text matches 'مكانكم' quick reply
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(wa.getState().pendingAutoRepliesCount, 0);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].source, 'quick_reply');
+
+    // 2) Queue message then simulate owner sending a non-text voice note via remoteJidAlt
+    wa._queueDelayedAutoReply({
+      chatJid: '9876543210@lid',
+      altJid: '201022222222@s.whatsapp.net',
+      senderName: 'سيف',
+      isGroup: false,
+      text: 'مكانكم فين؟',
+      msg: { key: { remoteJid: '9876543210@lid', fromMe: false } },
+      delayMs: 120,
+      mode: 'all',
+      skipQuickReplyCheck: false,
+    });
+    assert.equal(wa.getState().pendingAutoRepliesCount, 1);
+
+    await wa._handleIncomingMessage({
+      key: { id: 'owner-voice-1', remoteJid: '201022222222@s.whatsapp.net', fromMe: true },
+      message: { audioMessage: { ptt: true } },
+    });
+    assert.equal(wa.getState().pendingAutoRepliesCount, 0);
+
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(sent.length, 1); // no second auto-reply sent
+
+    // 3) Queue message then follow-up incoming personal request cancels pending timer
+    wa._queueDelayedAutoReply({
+      chatJid: '201033333333@s.whatsapp.net',
+      altJid: '',
+      senderName: 'علي',
+      isGroup: false,
+      text: 'مكانكم فين؟',
+      msg: { key: { remoteJid: '201033333333@s.whatsapp.net', fromMe: false } },
+      delayMs: 120,
+      mode: 'all',
+      skipQuickReplyCheck: false,
+    });
+    assert.equal(wa.getState().pendingAutoRepliesCount, 1);
+
+    await wa._handleIncomingMessage({
+      key: { id: 'incoming-personal-1', remoteJid: '201033333333@s.whatsapp.net', fromMe: false },
+      pushName: 'علي',
+      message: { conversation: 'كلمني ضروري' },
+    });
+    assert.equal(wa.getState().pendingAutoRepliesCount, 0);
+
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(sent.length, 1);
+  } finally {
+    await wa.shutdown();
+  }
+});
+
+test('PUT /api/settings persists delay and skip settings and simulator reports personal_request', async () => {
+  const fakeWa = {
+    status: 'connected',
+    getState: () => ({ status: 'connected', pendingAutoRepliesCount: 2 }),
+    isConnected: () => true,
+    connect: async () => {},
+    resetSessionAndReconnect: async () => {},
+    syncGroups: async () => [],
+    sendMessage: async () => {},
+  };
+  const fakeScheduler = {
+    syncJob: () => {},
+    cancelJob: () => {},
+    executeJob: async () => ({ ok: true }),
+  };
+
+  const app = createServer({ whatsapp: fakeWa, scheduler: fakeScheduler });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const saved = await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reply_delay_minutes: 3.5,
+        delay_applies_to: 'ai_only',
+        skip_personal_requests: true,
+        skip_keywords: 'كلمني، هاتلي، عاجل\nضروري',
+      }),
+    }).then((r) => r.json());
+    assert.equal(saved.reply_delay_minutes, 3.5);
+    assert.equal(saved.delay_applies_to, 'ai_only');
+    assert.equal(saved.skip_personal_requests, true);
+    assert.deepEqual(saved.skip_keywords, ['كلمني', 'هاتلي', 'عاجل', 'ضروري']);
+
+    const simSkip = await fetch(`${base}/api/quick-replies/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'هاتلي معاك مية', sender_name: 'حسن' }),
+    }).then((r) => r.json());
+    assert.equal(simSkip.actions.length, 0);
+    assert.equal(simSkip.reason, 'personal_request');
+    assert.equal(simSkip.matchedSkipKeyword, 'هاتلي');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+

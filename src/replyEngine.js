@@ -12,7 +12,7 @@ import {
   appendAiHistory,
 } from './db.js';
 import { getLocalDayKey } from './validation.js';
-import { isAiConfigured, safeGenerateAiReply } from './aiService.js';
+import { isAiConfigured, safeGenerateAiReply, isAiSkipResponse } from './aiService.js';
 
 function scopeAllows(scope, isGroup) {
   if (scope === 'both') return true;
@@ -30,6 +30,17 @@ function normalizeArabicText(text) {
     .replace(/ى/g, 'ي')
     .replace(/[\u064B-\u0652]/g, '') // إزالة التشكيل
     .replace(/\s+/g, ' ');
+}
+
+export function matchPersonalRequestKeyword(text, keywords = []) {
+  const normalized = normalizeArabicText(text);
+  if (!normalized || !Array.isArray(keywords) || keywords.length === 0) return null;
+  for (const rawKw of keywords) {
+    const kw = normalizeArabicText(rawKw);
+    if (!kw) continue;
+    if (normalized.includes(kw)) return rawKw;
+  }
+  return null;
 }
 
 export function matchQuickReplyRule(text, rules, { isGroup = false } = {}) {
@@ -103,8 +114,8 @@ function applyTemplateVars(template, { senderName = '', isGroup = false }) {
 
 /**
  * محرك معالجة الرسائل الواردة:
- * - يتحقق من الإيقاف المؤقت والقائمة المستثناة وتجاهل الجروبات
- * - يرجع قائمة بالردود المقترحة (ترحيب / رد سريع / ذكاء اصطناعي)
+ * - يتحقق من الإيقاف المؤقت والقائمة المستثناة وتجاهل الجروبات وتخطي الطلبات/الأوامر الشخصية
+ * - يدعم mode: 'all' | 'non_ai_only' | 'ai_only'
  */
 export async function processIncomingMessage({
   chatJid,
@@ -112,6 +123,8 @@ export async function processIncomingMessage({
   text = '',
   isGroup = false,
   dryRun = false,
+  mode = 'all',
+  skipQuickReplyCheck = false,
 }) {
   const settings = getAllSettings();
   const actions = [];
@@ -128,13 +141,21 @@ export async function processIncomingMessage({
     return { actions, reason: 'groups_disabled' };
   }
 
+  // فلتر ذكي لتخطي الطلبات/الأوامر الشخصية الموجهة لصاحب الرقم نفسه
+  if (settings.skip_personal_requests) {
+    const matchedSkip = matchPersonalRequestKeyword(text, settings.skip_keywords);
+    if (matchedSkip) {
+      return { actions, reason: 'personal_request', matchedSkipKeyword: matchedSkip };
+    }
+  }
+
   const contact = dryRun ? null : getContact(chatJid);
-  if (!dryRun) {
+  if (!dryRun && mode !== 'ai_only') {
     touchContactSeen(chatJid, { isGroup, name: senderName });
   }
 
   // التحقق من فترة التهدئة العامة للمحادثة لمنع الإزعاج
-  if (!dryRun) {
+  if (!dryRun && mode !== 'ai_only') {
     const globalCooldownMs = Math.max(0, Number(settings.global_cooldown_seconds || 0)) * 1000;
     const lastGlobal = contact?.last_auto_reply_at ? new Date(contact.last_auto_reply_at).getTime() : 0;
     if (globalCooldownMs > 0 && nowMs - lastGlobal < globalCooldownMs) {
@@ -144,10 +165,10 @@ export async function processIncomingMessage({
 
   // 1) مطابقة الردود السريعة بالكلمات المفتاحية
   let matchedRule = null;
-  if (settings.quick_replies_enabled) {
+  if (settings.quick_replies_enabled && !skipQuickReplyCheck) {
     const rules = listQuickReplies();
     matchedRule = matchQuickReplyRule(text, rules, { isGroup });
-    if (matchedRule) {
+    if (matchedRule && mode !== 'ai_only') {
       const ruleCooldownMs = Math.max(0, Number(matchedRule.cooldown_seconds || 0)) * 1000;
       const lastRuleTs = dryRun ? 0 : getCooldownTimestamp(chatJid, `qr:${matchedRule.id}`);
       if (dryRun || ruleCooldownMs === 0 || nowMs - lastRuleTs >= ruleCooldownMs) {
@@ -174,34 +195,37 @@ export async function processIncomingMessage({
   }
 
   // 2) الرد الترحيبي (يُضاف أولًا إذا لم يسبق الترحيب به)
-  const welcomeAllowedScope = scopeAllows(settings.welcome_scope || 'private', isGroup);
-  if (welcomeAllowedScope && (dryRun ? settings.welcome_enabled : shouldSendWelcome(contact, settings, nowMs))) {
-    // في الاختبار الحي (dryRun) نُظهر الترحيب إذا لم توجد مطابقة، أو كإجراء أول
-    const shouldAddInDryRun = dryRun && settings.welcome_enabled && !matchedRule;
-    if (!dryRun || shouldAddInDryRun) {
-      const welcomeText = applyTemplateVars(settings.welcome_message, { senderName, isGroup });
-      const welcomeMedia = buildMediaObject(
-        settings.welcome_media_path,
-        settings.welcome_media_type,
-        settings.welcome_media_name,
-        settings.welcome_media_mime,
-      );
-      if (welcomeText.trim() || welcomeMedia) {
-        actions.unshift({
-          source: 'welcome',
-          text: welcomeText,
-          media: welcomeMedia,
-        });
-        if (!dryRun) {
-          markContactWelcomed(chatJid, getLocalDayKey(new Date(nowMs), settings.timezone));
+  if (mode !== 'ai_only') {
+    const welcomeAllowedScope = scopeAllows(settings.welcome_scope || 'private', isGroup);
+    if (welcomeAllowedScope && (dryRun ? settings.welcome_enabled : shouldSendWelcome(contact, settings, nowMs))) {
+      const shouldAddInDryRun = dryRun && settings.welcome_enabled && !matchedRule;
+      if (!dryRun || shouldAddInDryRun) {
+        const welcomeText = applyTemplateVars(settings.welcome_message, { senderName, isGroup });
+        const welcomeMedia = buildMediaObject(
+          settings.welcome_media_path,
+          settings.welcome_media_type,
+          settings.welcome_media_name,
+          settings.welcome_media_mime,
+        );
+        if (welcomeText.trim() || welcomeMedia) {
+          actions.unshift({
+            source: 'welcome',
+            text: welcomeText,
+            media: welcomeMedia,
+          });
+          if (!dryRun) {
+            markContactWelcomed(chatJid, getLocalDayKey(new Date(nowMs), settings.timezone));
+          }
         }
       }
     }
   }
 
   // 3) الرد الذكي بالذكاء الاصطناعي (اختياري)
+  let aiSkippedPersonal = false;
   const aiAllowedScope = scopeAllows(settings.ai_scope || 'private', isGroup);
   const canTryAi =
+    mode !== 'non_ai_only' &&
     isAiConfigured(settings) &&
     aiAllowedScope &&
     (!settings.ai_fallback_only || !matchedRule);
@@ -217,7 +241,9 @@ export async function processIncomingMessage({
         settings,
         force: false,
       });
-      if (aiText) {
+      if (aiText && settings.skip_personal_requests && isAiSkipResponse(aiText)) {
+        aiSkippedPersonal = true;
+      } else if (aiText) {
         actions.push({
           source: 'ai',
           provider: settings.ai_provider,
@@ -236,5 +262,9 @@ export async function processIncomingMessage({
     markContactAutoReplied(chatJid);
   }
 
-  return { actions, reason: actions.length ? 'matched' : 'no_match' };
+  return {
+    actions,
+    matchedQuickReply: Boolean(matchedRule),
+    reason: actions.length ? 'matched' : aiSkippedPersonal ? 'ai_skipped_personal' : 'no_match',
+  };
 }

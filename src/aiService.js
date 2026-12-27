@@ -1,6 +1,18 @@
 import { getAllSettings } from './db.js';
 import { recordActivity } from './logger.js';
 
+export const AI_SKIP_TOKEN = '[SKIP]';
+
+const PERSONAL_REQUEST_GUARD = [
+  'قاعدة أمان إلزامية: لو رسالة الشخص فيها طلب أو أمر مباشر أو تكليف شخصي لصاحب الرقم نفسه (مثل: هات معاك حاجة، اشتري، ابعتلي أو حولي فلوس، اتصل بيا أو كلمني، تعالى، قابلني، خلّص شغل، موضوع شخصي/عائلي/حساس/طارئ، أو أي رسالة مينفعش يرد عليها غير صاحب الرقم بنفسه)،',
+  `اكتب الكلمة التالية فقط حرفيًا وبدون أي حرف أو علامة أخرى: ${AI_SKIP_TOKEN}`,
+].join(' ');
+
+export function isAiSkipResponse(text) {
+  const cleaned = String(text || '').trim();
+  return cleaned === AI_SKIP_TOKEN || cleaned.toUpperCase().includes(AI_SKIP_TOKEN);
+}
+
 export function isAiConfigured(settings = getAllSettings()) {
   if (!settings.ai_enabled) return false;
   if (settings.ai_provider === 'openai') {
@@ -16,7 +28,11 @@ export async function generateAiReply({ userMessage, history = [], settings = ge
   if (!force && !settings.ai_enabled) return null;
 
   const provider = settings.ai_provider === 'openai' ? 'openai' : 'gemini';
-  const systemPrompt = String(settings.ai_system_prompt || '').trim();
+  const basePrompt = String(settings.ai_system_prompt || '').trim();
+  const shouldGuard = !force && Boolean(settings.skip_personal_requests);
+  const systemPrompt = shouldGuard
+    ? [basePrompt, PERSONAL_REQUEST_GUARD].filter(Boolean).join('\n\n')
+    : basePrompt;
 
   if (provider === 'gemini') {
     const apiKey = String(settings.gemini_api_key || '').trim();
