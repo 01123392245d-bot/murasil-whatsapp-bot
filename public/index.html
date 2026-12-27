@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>مُراسِل بوت — جدولة رسائل واتساب والردود الذكية</title>
+    <meta
+      name="description"
+      content="لوحة تحكم عربية لإدارة بوت واتساب الشخصي: جدولة الرسائل للمحادثات والجروبات، الصور والفيديوهات، الردود السريعة بالكلمات المفتاحية، رسالة الترحيب، وكود ربط الموبايل."
+    />
+    <meta name="theme-color" content="#0f7650" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="مُراسِل بوت" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/css/styles.css" />
+  </head>
+  <body>
+    <!-- شاشة تسجيل الدخول (تظهر فقط لو تم ضبط DASHBOARD_PASSWORD) -->
+    <div id="login-overlay" class="login-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="login-title">
+      <div class="login-card">
+        <div class="brand-mark brand-mark-lg" aria-hidden="true">م</div>
+        <h2 id="login-title">تسجيل الدخول إلى مُراسِل بوت</h2>
+        <p class="muted">أدخل كلمة المرور الخاصة بلوحة التحكم للمتابعة.</p>
+        <form id="login-form" class="stack-sm">
+          <label class="field">
+            <span>كلمة المرور</span>
+            <input id="login-password" type="password" autocomplete="current-password" required placeholder="••••••••" />
+          </label>
+          <p id="login-error" class="form-error hidden" role="alert"></p>
+          <button type="submit" class="btn btn-primary btn-block">دخول</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="app-shell">
+      <!-- الشريط الجانبي -->
+      <aside id="sidebar" class="sidebar" aria-label="التنقل الرئيسي">
+        <div class="sidebar-header">
+          <div class="brand">
+            <div class="brand-mark" aria-hidden="true">م</div>
+            <div>
+              <div class="brand-name">مُراسِل بوت</div>
+              <div class="brand-sub">إدارة واتساب الذكية</div>
+            </div>
+          </div>
+          <button id="sidebar-close-btn" class="icon-btn mobile-only" type="button" aria-label="إغلاق القائمة">✕</button>
+        </div>
+
+        <nav class="nav-list">
+          <button class="nav-item active" type="button" data-view="overview" id="nav-overview">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13h6V4H4v9Zm0 7h6v-5H4v5Zm10 0h6v-9h-6v9Zm0-16v5h6V4h-6Z"/></svg>
+            <span>نظرة عامة</span>
+          </button>
+          <button class="nav-item" type="button" data-view="schedules" id="nav-schedules">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2H7Zm12 8H5v10h14V10Zm-6 2v4l3 1.8-.8 1.3-3.7-2.2V12H13Z"/></svg>
+            <span>الرسائل المجدولة</span>
+            <span id="nav-schedules-count" class="nav-count">0</span>
+          </button>
+          <button class="nav-item" type="button" data-view="replies" id="nav-replies">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h7l-1 8 10-12h-7l1-8Z"/></svg>
+            <span>الردود السريعة</span>
+            <span id="nav-replies-count" class="nav-count">0</span>
+          </button>
+          <button class="nav-item" type="button" data-view="automation" id="nav-automation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3h1V6a4 4 0 0 1 4-4Zm-2 5h4V6a2 2 0 1 0-4 0v1Zm-1 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>
+            <span>الترحيب والذكاء</span>
+          </button>
+          <button class="nav-item" type="button" data-view="commands" id="nav-commands">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5Zm3.5 4.5L10 12l-2.5 2.5L9 16l4-4-4-4-1.5 1.5ZM12 15h4v2h-4v-2Z"/></svg>
+            <span>الأوامر والجهات</span>
+          </button>
+          <button class="nav-item" type="button" data-view="logs" id="nav-logs">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v2H4V6Zm0 5h16v2H4v-2Zm0 5h10v2H4v-2Z"/></svg>
+            <span>السجلات</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="connection-chip" id="sidebar-conn-chip">
+            <span class="status-dot" id="sidebar-conn-dot"></span>
+            <span id="sidebar-conn-text">جارٍ التحقق...</span>
+          </div>
+          <div class="sidebar-actions">
+            <button id="theme-toggle-btn" class="btn btn-ghost btn-sm" type="button" title="تغيير المظهر">الوضع الليلي</button>
+            <button id="logout-btn" class="btn btn-ghost btn-sm hidden" type="button">خروج</button>
+          </div>
+        </div>
+      </aside>
+
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- المحتوى الرئيسي -->
+      <main class="main-content">
+        <header class="topbar">
+          <div class="topbar-start">
+            <button id="sidebar-open-btn" class="icon-btn mobile-only" type="button" aria-label="فتح القائمة">☰</button>
+            <div>
+              <h1 id="page-title">نظرة عامة</h1>
+              <p id="page-subtitle" class="muted">متابعة حالة الاتصال والرسائل المجدولة والردود التلقائية لحظيًا</p>
+            </div>
+          </div>
+
+          <div class="topbar-actions">
+            <button id="global-bot-toggle" class="btn btn-outline" type="button">
+              <span id="global-bot-toggle-label">الرد التلقائي: شغال</span>
+            </button>
+            <button id="quick-new-schedule-btn" class="btn btn-primary" type="button">+ جدولة رسالة</button>
+          </div>
+        </header>
+
+        <div id="security-warning" class="banner banner-warn hidden" role="alert">
+          <strong>تنبيه أمني:</strong> لوحة التحكم مفتوحة على الشبكة (<code>0.0.0.0</code>) بدون كلمة مرور.
+          لو هتستضيف البوت على سيرفر عام، اضبط <code>DASHBOARD_PASSWORD</code> في ملف <code>.env</code> فورًا.
+        </div>
+
+        <!-- 1) نظرة عامة -->
+        <section id="view-overview" class="view active" aria-labelledby="page-title">
+          <div class="overview-hero">
+            <div class="card connection-card">
+              <div class="card-head">
+                <div>
+                  <h2>حالة اتصال واتساب</h2>
+                  <p id="conn-detail" class="muted">يتم تهيئة الجلسة...</p>
+                </div>
+                <span id="conn-badge" class="badge badge-neutral">غير متصل</span>
+              </div>
+
+              <div id="qr-container" class="qr-box hidden">
+                <img id="qr-image" alt="رمز QR لربط واتساب" />
+                <div class="qr-instructions">
+                  <strong>امسح الرمز لربط حسابك:</strong>
+                  <ol>
+                    <li>افتح واتساب على موبايلك</li>
+                    <li>ادخل على <b>الأجهزة المرتبطة</b> ← <b>ربط جهاز</b></li>
+                    <li>وجّه الكاميرا على رمز الـ QR ده</li>
+                  </ol>
+                </div>
+              </div>
+
+              <!-- الربط برقم الهاتف (مثالي لو البوت شغال على نفس الموبايل بدون كاميرا ثانية) -->
+              <div id="pairing-panel" class="pairing-panel">
+                <div class="pairing-head">
+                  <strong>📱 الربط برقم الهاتف (مثالي للموبايل)</strong>
+                  <span class="muted">بدون مسح QR</span>
+                </div>
+                <form id="pairing-form" class="pairing-form">
+                  <input
+                    id="pairing-phone-input"
+                    type="tel"
+                    inputmode="tel"
+                    placeholder="01012345678"
+                    aria-label="رقم واتساب لطلب كود الربط"
+                  />
+                  <button id="pairing-request-btn" type="submit" class="btn btn-primary btn-sm">طلب كود الربط</button>
+                </form>
+                <div id="pairing-code-box" class="pairing-code-box hidden">
+                  <span class="muted">انسخ الكود ده والصقه في واتساب ← الأجهزة المرتبطة ← ربط جهاز ← <b>الربط باستخدام رقم الهاتف</b></span>
+                  <div class="pairing-code-row">
+                    <strong id="pairing-code-value" class="pairing-code-value">----</strong>
+                    <button id="pairing-copy-btn" type="button" class="btn btn-outline btn-sm">نسخ الكود</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="connected-panel" class="connected-panel hidden">
+                <div class="account-avatar" id="account-avatar">و</div>
+                <div class="account-info">
+                  <strong id="account-name">حساب واتساب متصل</strong>
+                  <span id="account-phone" class="mono muted">—</span>
+                </div>
+              </div>
+
+              <p id="conn-error" class="form-error hidden" role="alert"></p>
+
+              <div class="button-row">
+                <button id="wa-reconnect-btn" class="btn btn-outline btn-sm" type="button">إعادة الاتصال</button>
+                <button id="wa-sync-groups-btn" class="btn btn-outline btn-sm" type="button">مزامنة الجروبات</button>
+                <button id="wa-reset-btn" class="btn btn-danger-ghost btn-sm" type="button">مسح الجلسة وربط رقم جديد</button>
+              </div>
+            </div>
+
+            <div class="stats-grid">
+              <div class="stat-card">
+                <span class="stat-label">مجدولة قادمة</span>
+                <strong class="stat-value" id="stat-pending">0</strong>
+                <span class="stat-hint" id="stat-total-schedules">من إجمالي 0 مهمة</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">رسائل مجدولة مرسلة</span>
+                <strong class="stat-value" id="stat-sent-scheduled">0</strong>
+                <span class="stat-hint">اترسلت تلقائيًا في موعدها</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">ردود سريعة مفعلة</span>
+                <strong class="stat-value" id="stat-active-replies">0</strong>
+                <span class="stat-hint" id="stat-reply-hits">إجمالي الاستخدام: 0</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">ردود تلقائية مرسلة</span>
+                <strong class="stat-value" id="stat-sent-auto">0</strong>
+                <span class="stat-hint" id="stat-contacts-summary">0 جهة اتصال · 0 جروب</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <h2>المواعيد القادمة</h2>
+                <button class="btn btn-ghost btn-sm" type="button" data-goto="schedules">عرض الكل</button>
+              </div>
+              <div id="overview-schedules" class="compact-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>آخر الرسائل</h2>
+                <button class="btn btn-ghost btn-sm" type="button" data-goto="logs">عرض السجل</button>
+              </div>
+              <div id="overview-logs" class="compact-list"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>إرسال رسالة تجريبية فورية</h2>
+                <p class="muted">اختبر إرسال نص أو صورة أو فيديو لأي رقم أو جروب للتأكد إن الربط تمام</p>
+              </div>
+            </div>
+            <form id="quick-send-form">
+              <div class="inline-form">
+                <input id="quick-send-target" list="contacts-datalist" placeholder="01012345678 أو اختر جروب" required />
+                <input id="quick-send-message" placeholder="اكتب نص الرسالة أو التعليق (اختياري مع المرفق)..." />
+                <button type="submit" class="btn btn-primary">إرسال الآن</button>
+              </div>
+              <div class="quick-send-media-row">
+                <input id="quick-send-file" type="file" accept="image/*,video/*" class="media-file-input" />
+                <label for="quick-send-file" class="btn btn-outline btn-sm">📎 إرفاق صورة أو فيديو</label>
+                <span class="muted" id="quick-send-media-hint">الحد الأقصى <span id="max-upload-label">50</span> ميجابايت</span>
+              </div>
+              <div id="quick-send-preview" class="media-preview hidden" style="margin-top:8px"></div>
+            </form>
+          </div>
+        </section>
+
+        <!-- 2) الرسائل المجدولة -->
+        <section id="view-schedules" class="view" aria-label="الرسائل المجدولة">
+          <div class="toolbar">
+            <div class="filter-pills" id="schedule-filters">
+              <button class="pill active" type="button" data-filter="all">الكل</button>
+              <button class="pill" type="button" data-filter="pending">قادمة ونشطة</button>
+              <button class="pill" type="button" data-filter="recurring">متكررة</button>
+              <button class="pill" type="button" data-filter="sent">مكتملة</button>
+            </div>
+            <button id="new-schedule-btn" class="btn btn-primary" type="button">+ إضافة رسالة مجدولة</button>
+          </div>
+
+          <div id="schedules-list" class="items-grid"></div>
+        </section>
+
+        <!-- 3) الردود السريعة -->
+        <section id="view-replies" class="view" aria-label="الردود السريعة">
+          <div class="toolbar">
+            <div>
+              <h2>قواعد الرد التلقائي بالكلمات المفتاحية</h2>
+              <p class="muted">تقدر تفصل بين أكتر من كلمة بفاصلة (مثال: <code>السعر, بكام, تكلفة</code>) وتستخدم <code>{الاسم}</code> جوه الرد.</p>
+            </div>
+            <button id="new-reply-btn" class="btn btn-primary" type="button">+ إضافة رد سريع</button>
+          </div>
+
+          <div id="replies-list" class="items-grid"></div>
+
+          <div class="card simulator-card">
+            <div class="card-head">
+              <div>
+                <h2>اختبر الرد الآن (محاكي بدون إرسال فعلي)</h2>
+                <p class="muted">جرّب أي رسالة عميل وشوف البوت هيرد بإيه (رد سريع / ترحيب / ذكاء اصطناعي)</p>
+              </div>
+            </div>
+            <form id="simulator-form" class="inline-form">
+              <input id="sim-name" placeholder="اسم المرسل (اختياري)" value="أحمد" />
+              <input id="sim-text" placeholder="مثال: لو سمحت السعر كام؟" required />
+              <label class="checkbox-inline">
+                <input id="sim-group" type="checkbox" />
+                <span>جروب</span>
+              </label>
+              <button type="submit" class="btn btn-outline">اختبار</button>
+            </form>
+            <div id="simulator-result" class="simulator-result hidden"></div>
+          </div>
+        </section>
+
+        <!-- 4) الترحيب والذكاء الاصطناعي -->
+        <section id="view-automation" class="view" aria-label="إعدادات الترحيب والذكاء الاصطناعي">
+          <form id="settings-form" class="stack-lg">
+            <div class="two-col">
+              <!-- إعدادات الترحيب -->
+              <div class="card stack-sm">
+                <div class="card-head">
+                  <div>
+                    <h2>الرد الترحيبي التلقائي</h2>
+                    <p class="muted">بيرحب تلقائيًا بأول رسالة أو أول تواصل يومي</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="set-welcome-enabled" />
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="form-row">
+                  <label class="field">
+                    <span>نظام الترحيب</span>
+                    <select id="set-welcome-mode">
+                      <option value="daily">أول رسالة في اليوم</option>
+                      <option value="first_time">أول مرة يتواصل فيها فقط</option>
+                      <option value="cooldown">بعد عدد ساعات محدد</option>
+                    </select>
+                  </label>
+                  <label class="field" id="welcome-hours-wrap">
+                    <span>الفاصل (بالساعات)</span>
+                    <input type="number" id="set-welcome-hours" min="1" max="720" />
+                  </label>
+                  <label class="field">
+                    <span>النطاق</span>
+                    <select id="set-welcome-scope">
+                      <option value="private">المحادثات الخاصة فقط</option>
+                      <option value="both">الخاصة والجروبات</option>
+                      <option value="group">الجروبات فقط</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span>نص رسالة الترحيب (يمكنك استخدام <code>{الاسم}</code>)</span>
+                  <textarea id="set-welcome-message" rows="3"></textarea>
+                </label>
+
+                <div class="media-picker">
+                  <div class="media-picker-row">
+                    <span class="muted">مرفق ترحيبي (صورة أو فيديو - اختياري)</span>
+                    <div class="button-row">
+                      <input id="welcome-media-file" type="file" accept="image/*,video/*" class="media-file-input" />
+                      <label for="welcome-media-file" class="btn btn-outline btn-sm">📎 إرفاق صورة/فيديو</label>
+                    </div>
+                  </div>
+                  <div id="welcome-media-preview" class="media-preview hidden"></div>
+                </div>
+              </div>
+
+              <!-- إعدادات الحماية والمنطقة الزمنية -->
+              <div class="card stack-sm">
+                <div class="card-head">
+                  <div>
+                    <h2>الحماية والمنطقة الزمنية</h2>
+                    <p class="muted">ضبط سلوك البوت العام لتجنب الإزعاج أو الحظر</p>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <label class="field">
+                    <span>المنطقة الزمنية</span>
+                    <select id="set-timezone">
+                      <option value="Africa/Cairo">Africa/Cairo (القاهرة)</option>
+                      <option value="Asia/Riyadh">Asia/Riyadh (الرياض)</option>
+                      <option value="Asia/Dubai">Asia/Dubai (دبي)</option>
+                      <option value="Asia/Kuwait">Asia/Kuwait (الكويت)</option>
+                      <option value="Africa/Casablanca">Africa/Casablanca (الدار البيضاء)</option>
+                      <option value="Asia/Amman">Asia/Amman (عمّان)</option>
+                      <option value="Europe/London">Europe/London</option>
+                      <option value="UTC">UTC</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>كود الدولة الافتراضي</span>
+                    <input type="text" id="set-country-code" placeholder="20" class="mono" />
+                  </label>
+                  <label class="field">
+                    <span>تهدئة بين الردود (ثانية)</span>
+                    <input type="number" id="set-global-cooldown" min="0" max="3600" />
+                  </label>
+                </div>
+
+                <div class="toggle-list">
+                  <label class="toggle-item">
+                    <span>تفعيل الردود السريعة بالكلمات المفتاحية</span>
+                    <input type="checkbox" id="set-qr-enabled" />
+                  </label>
+                  <label class="toggle-item">
+                    <span>تجاهل الجروبات في الردود التلقائية (موصى به)</span>
+                    <input type="checkbox" id="set-ignore-groups" />
+                  </label>
+                  <label class="toggle-item">
+                    <span>تفعيل أوامر التحكم من محادثة نفسي (<code class="cmd-inline" dir="rtl">&#x2067;!مساعدة&#x2069;</code>)</span>
+                    <input type="checkbox" id="set-commands-enabled" />
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span>محادثات مستثناة من الرد التلقائي (JID كل سطر)</span>
+                  <textarea id="set-ignored-jids" rows="3" class="mono" placeholder="201012345678@s.whatsapp.net"></textarea>
+                </label>
+              </div>
+            </div>
+
+            <!-- إعدادات الذكاء الاصطناعي -->
+            <div class="card stack-sm">
+              <div class="card-head">
+                <div>
+                  <h2>الرد الذكي بالذكاء الاصطناعي (اختياري)</h2>
+                  <p class="muted">يدعم Google Gemini وأي مزود متوافق مع OpenAI (مثل Groq / OpenRouter / OpenAI)</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="set-ai-enabled" />
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label class="field">
+                  <span>المزود (Provider)</span>
+                  <select id="set-ai-provider">
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI / Groq / OpenRouter</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>النطاق</span>
+                  <select id="set-ai-scope">
+                    <option value="private">الخاصة فقط</option>
+                    <option value="both">الخاصة والجروبات</option>
+                    <option value="group">الجروبات فقط</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>تهدئة AI (ثانية)</span>
+                  <input type="number" id="set-ai-cooldown" min="0" max="3600" />
+                </label>
+                <label class="field">
+                  <span>ذاكرة المحادثة (عدد الرسائل)</span>
+                  <input type="number" id="set-ai-history" min="0" max="20" />
+                </label>
+              </div>
+
+              <label class="toggle-item">
+                <span>استخدام الذكاء الاصطناعي فقط لو مفيش رد سريع مطابق (موصى به لتوفير الكوتا)</span>
+                <input type="checkbox" id="set-ai-fallback" />
+              </label>
+
+              <div id="gemini-fields" class="form-row">
+                <label class="field">
+                  <span>Gemini API Key <em id="gemini-key-status" class="key-status"></em></span>
+                  <input type="password" id="set-gemini-key" placeholder="اتركه فارغًا للاحتفاظ بالمفتاح الحالي" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>الموديل</span>
+                  <input type="text" id="set-gemini-model" class="mono" placeholder="gemini-2.5-flash" />
+                </label>
+              </div>
+
+              <div id="openai-fields" class="form-row hidden">
+                <label class="field">
+                  <span>API Key <em id="openai-key-status" class="key-status"></em></span>
+                  <input type="password" id="set-openai-key" placeholder="اتركه فارغًا للاحتفاظ بالمفتاح الحالي" autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Base URL</span>
+                  <input type="text" id="set-openai-url" class="mono" placeholder="https://api.openai.com/v1" />
+                </label>
+                <label class="field">
+                  <span>الموديل</span>
+                  <input type="text" id="set-openai-model" class="mono" placeholder="gpt-4o-mini" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>تعليمات الذكاء الاصطناعي (System Prompt — اكتب هنا تفاصيل شغلك وأسعارك ومواعيدك)</span>
+                <textarea id="set-ai-prompt" rows="4"></textarea>
+              </label>
+
+              <div class="button-row">
+                <button type="submit" class="btn btn-primary" id="save-settings-btn">حفظ كل الإعدادات</button>
+                <button type="button" class="btn btn-outline" id="test-ai-btn">تجربة رد الذكاء الاصطناعي</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="clear-ai-key-btn">مسح مفتاح الـ AI الحالي</button>
+              </div>
+              <div id="ai-test-result" class="simulator-result hidden"></div>
+            </div>
+          </form>
+        </section>
+
+        <!-- 5) أوامر واتساب والجهات -->
+        <section id="view-commands" class="view" aria-label="الأوامر وجهات الاتصال">
+          <div class="two-col">
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>أوامر التحكم من داخل واتساب</h2>
+                  <p class="muted">ابعت أي أمر من الأوامر دي في محادثة «نفسك» على واتساب (اضغط للنسخ)</p>
+                </div>
+              </div>
+              <div id="commands-cheatsheet" class="commands-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h2>المحادثات والجروبات المتزامنة</h2>
+                  <p class="muted">اضغط «جدولة» لأي محادثة أو جروب لتعبئة المعرف تلقائيًا</p>
+                </div>
+                <button id="contacts-sync-btn" class="btn btn-outline btn-sm" type="button">تحديث الجروبات</button>
+              </div>
+              <input id="contacts-search" type="search" class="search-input" placeholder="ابحث بالاسم أو الرقم..." />
+              <div id="contacts-list" class="contacts-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6) السجلات -->
+        <section id="view-logs" class="view" aria-label="السجلات">
+          <div class="toolbar">
+            <div class="filter-pills" id="log-tabs">
+              <button class="pill active" type="button" data-logtab="messages">سجل الرسائل</button>
+              <button class="pill" type="button" data-logtab="activity">سجل النظام المباشر</button>
+            </div>
+            <div class="filter-pills" id="log-source-filters">
+              <button class="pill active" type="button" data-source="all">الكل</button>
+              <button class="pill" type="button" data-source="schedule">مجدولة</button>
+              <button class="pill" type="button" data-source="quick_reply">ردود سريعة</button>
+              <button class="pill" type="button" data-source="welcome">ترحيب</button>
+              <button class="pill" type="button" data-source="ai">ذكاء اصطناعي</button>
+              <button class="pill" type="button" data-source="incoming">واردة</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div id="logs-container" class="logs-table-wrap"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- قائمة الإكمال التلقائي لجهات الاتصال -->
+    <datalist id="contacts-datalist"></datalist>
+
+    <!-- نافذة إضافة/تعديل رسالة مجدولة -->
+    <div id="schedule-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="schedule-modal-title">إضافة رسالة مجدولة</h2>
+          <button class="icon-btn" type="button" data-close-modal="schedule-modal" aria-label="إغلاق">✕</button>
+        </div>
+        <form id="schedule-form" class="stack-sm">
+          <input type="hidden" id="sched-id" />
+          <div class="form-row">
+            <label class="field">
+              <span>المحادثة أو الرقم أو الجروب *</span>
+              <input id="sched-target" list="contacts-datalist" required placeholder="01012345678 أو اختر جروب" />
+            </label>
+            <label class="field">
+              <span>اسم المستلم (اختياري)</span>
+              <input id="sched-target-name" placeholder="أحمد / جروب الشغل" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span>عنوان توضيحي (اختياري)</span>
+              <input id="sched-title" placeholder="مثال: تذكير اجتماع الفريق" />
+            </label>
+            <label class="field">
+              <span>نظام التكرار</span>
+              <select id="sched-type">
+                <option value="once">مرة واحدة في تاريخ ووقت محدد</option>
+                <option value="daily">يوميًا في نفس الوقت</option>
+                <option value="weekly">أسبوعيًا (أيام محددة)</option>
+                <option value="monthly">شهريًا (يوم محدد من الشهر)</option>
+                <option value="cron">تعبير Cron مخصص</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="sched-once-wrap" class="field">
+            <label for="sched-run-at">التاريخ والوقت *</label>
+            <input id="sched-run-at" type="datetime-local" />
+          </div>
+
+          <div id="sched-time-wrap" class="form-row hidden">
+            <label class="field">
+              <span>الوقت (HH:MM) *</span>
+              <input id="sched-time" type="time" value="09:00" />
+            </label>
+            <label id="sched-dom-wrap" class="field hidden">
+              <span>يوم الشهر (1 - 31)</span>
+              <input id="sched-dom" type="number" min="1" max="31" value="1" />
+            </label>
+          </div>
+
+          <div id="sched-days-wrap" class="field hidden">
+            <span>أيام الأسبوع</span>
+            <div class="day-chips">
+              <label class="day-chip"><input type="checkbox" value="6" /><span>السبت</span></label>
+              <label class="day-chip"><input type="checkbox" value="0" /><span>الأحد</span></label>
+              <label class="day-chip"><input type="checkbox" value="1" /><span>الاثنين</span></label>
+              <label class="day-chip"><input type="checkbox" value="2" /><span>الثلاثاء</span></label>
+              <label class="day-chip"><input type="checkbox" value="3" /><span>الأربعاء</span></label>
+              <label class="day-chip"><input type="checkbox" value="4" /><span>الخميس</span></label>
+              <label class="day-chip"><input type="checkbox" value="5" /><span>الجمعة</span></label>
+            </div>
+          </div>
+
+          <div id="sched-cron-wrap" class="field hidden">
+            <label for="sched-cron">تعبير Cron</label>
+            <input id="sched-cron" class="mono" placeholder="0 9 * * 1-5" />
+          </div>
+
+          <label class="field">
+            <span>نص الرسالة (أو تعليق الصورة/الفيديو)</span>
+            <textarea id="sched-message" rows="3" placeholder="اكتب الرسالة التي سيتم إرسالها تلقائيًا..."></textarea>
+          </label>
+
+          <div class="media-picker">
+            <div class="media-picker-row">
+              <span class="muted">إرفاق صورة أو فيديو (اختياري)</span>
+              <div class="button-row">
+                <input id="sched-media-file" type="file" accept="image/*,video/*" class="media-file-input" />
+                <label for="sched-media-file" class="btn btn-outline btn-sm">📎 اختيار صورة/فيديو</label>
+              </div>
+            </div>
+            <div id="sched-media-preview" class="media-preview hidden"></div>
+          </div>
+
+          <label class="toggle-item">
+            <span>نشطة وجاهزة للإرسال في موعدها</span>
+            <input id="sched-active" type="checkbox" checked />
+          </label>
+
+          <p id="sched-error" class="form-error hidden" role="alert"></p>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close-modal="schedule-modal">إلغاء</button>
+            <button type="submit" class="btn btn-primary" id="sched-submit-btn">حفظ الجدولة</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- نافذة إضافة/تعديل رد سريع -->
+    <div id="reply-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="reply-modal-title">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="reply-modal-title">إضافة رد سريع</h2>
+          <button class="icon-btn" type="button" data-close-modal="reply-modal" aria-label="إغلاق">✕</button>
+        </div>
+        <form id="reply-form" class="stack-sm">
+          <input type="hidden" id="reply-id" />
+          <label class="field">
+            <span>الكلمات المفتاحية (افصل بفاصلة لو أكتر من كلمة) *</span>
+            <input id="reply-trigger" required placeholder="مثال: السعر, بكام, تكلفة" />
+          </label>
+          <div class="form-row">
+            <label class="field">
+              <span>نوع المطابقة</span>
+              <select id="reply-match">
+                <option value="contains">تحتوي على الكلمة</option>
+                <option value="exact">مطابقة تامة</option>
+                <option value="starts_with">تبدأ بالكلمة</option>
+                <option value="regex">تعبير Regex</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>النطاق</span>
+              <select id="reply-scope">
+                <option value="private">الخاصة فقط</option>
+                <option value="both">الخاصة والجروبات</option>
+                <option value="group">الجروبات فقط</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field">
+              <span>الأولوية (الأكبر أولًا)</span>
+              <input id="reply-priority" type="number" min="0" max="1000" value="10" />
+            </label>
+            <label class="field">
+              <span>التهدئة لنفس الشخص (ثانية)</span>
+              <input id="reply-cooldown" type="number" min="0" max="86400" value="30" />
+            </label>
+          </div>
+          <label class="field">
+            <span>نص الرد السريع (يدعم <code>{الاسم}</code> — اختياري مع صورة/فيديو)</span>
+            <textarea id="reply-text" rows="3" placeholder="أهلًا بيك يا {الاسم}! ..."></textarea>
+          </label>
+          <div class="media-picker">
+            <div class="media-picker-row">
+              <span class="muted">إرفاق صورة أو فيديو مع الرد (اختياري)</span>
+              <div class="button-row">
+                <input id="reply-media-file" type="file" accept="image/*,video/*" class="media-file-input" />
+                <label for="reply-media-file" class="btn btn-outline btn-sm">📎 اختيار صورة/فيديو</label>
+              </div>
+            </div>
+            <div id="reply-media-preview" class="media-preview hidden"></div>
+          </div>
+          <label class="toggle-item">
+            <span>مفعل</span>
+            <input id="reply-active" type="checkbox" checked />
+          </label>
+          <p id="reply-error" class="form-error hidden" role="alert"></p>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close-modal="reply-modal">إلغاء</button>
+            <button type="submit" class="btn btn-primary" id="reply-submit-btn">حفظ الرد</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>
