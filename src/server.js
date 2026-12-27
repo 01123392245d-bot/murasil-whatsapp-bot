@@ -561,7 +561,7 @@ export function createServer({ whatsapp, scheduler }) {
     }
     if (body.groq_model !== undefined) patch.groq_model = String(body.groq_model).trim() || 'openai/gpt-oss-120b';
     if (body.openrouter_model !== undefined) patch.openrouter_model = String(body.openrouter_model).trim() || 'openrouter/free';
-    if (body.gemini_model !== undefined) patch.gemini_model = String(body.gemini_model).trim() || 'gemini-2.5-flash';
+    if (body.gemini_model !== undefined) patch.gemini_model = String(body.gemini_model).trim() || 'gemini-3.5-flash-lite';
     if (body.openai_model !== undefined) patch.openai_model = String(body.openai_model).trim() || 'gpt-4o-mini';
     if (body.openai_base_url !== undefined) {
       const cleaned = String(body.openai_base_url).trim().replace(/\/+$/, '');

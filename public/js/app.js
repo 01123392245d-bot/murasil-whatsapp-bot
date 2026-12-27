@@ -613,7 +613,7 @@ function renderSettingsForm() {
 
   $('set-groq-model').value = s.groq_model || 'openai/gpt-oss-120b';
   $('set-openrouter-model').value = s.openrouter_model || 'openrouter/free';
-  $('set-gemini-model').value = s.gemini_model || 'gemini-2.5-flash';
+  $('set-gemini-model').value = s.gemini_model || 'gemini-3.5-flash-lite';
   $('set-openai-url').value = s.openai_base_url || 'https://api.openai.com/v1';
   $('set-openai-model').value = s.openai_model || 'gpt-4o-mini';
 

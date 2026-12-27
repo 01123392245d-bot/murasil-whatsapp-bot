@@ -155,7 +155,7 @@ async function callGemini({ userMessage, history, settings, systemPrompt }) {
     err.status = 401;
     throw err;
   }
-  const model = String(settings.gemini_model || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash';
+  const model = String(settings.gemini_model || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const contents = [
