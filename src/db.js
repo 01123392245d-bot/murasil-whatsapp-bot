@@ -54,13 +54,18 @@ const DEFAULT_SETTINGS = {
   ignore_groups_for_auto_reply: true,
   ignored_jids: [],
   ai_enabled: config.aiDefaults.enabled,
-  ai_provider: config.aiDefaults.provider, // 'gemini' | 'openai'
+  ai_provider: config.aiDefaults.provider, // 'auto' | 'groq' | 'openrouter' | 'gemini' | 'openai'
+  ai_fallback_order: config.aiDefaults.fallbackOrder,
   ai_fallback_only: true, // true = يستخدم الذكاء الاصطناعي فقط لو مفيش رد سريع طابق
   ai_scope: 'private',
   ai_cooldown_seconds: 15,
   ai_max_history: 6,
   ai_system_prompt:
     'أنت مساعد ذكي ودود ترد باللهجة المصرية المهذبة والواضحة على رسائل واتساب. اجعل الرد مختصرًا ومفيدًا ولا تخترع أسعارًا أو مواعيد غير مذكورة في التعليمات.',
+  groq_api_key: config.aiDefaults.groqApiKey,
+  groq_model: config.aiDefaults.groqModel,
+  openrouter_api_key: config.aiDefaults.openrouterApiKey,
+  openrouter_model: config.aiDefaults.openrouterModel,
   gemini_api_key: config.aiDefaults.geminiApiKey,
   gemini_model: config.aiDefaults.geminiModel,
   openai_api_key: config.aiDefaults.openaiApiKey,
@@ -385,8 +390,12 @@ export function getPublicSettings() {
   const s = getAllSettings();
   return {
     ...s,
+    has_groq_key: Boolean(s.groq_api_key && String(s.groq_api_key).trim()),
+    has_openrouter_key: Boolean(s.openrouter_api_key && String(s.openrouter_api_key).trim()),
     has_gemini_key: Boolean(s.gemini_api_key && String(s.gemini_api_key).trim()),
     has_openai_key: Boolean(s.openai_api_key && String(s.openai_api_key).trim()),
+    groq_api_key: '',
+    openrouter_api_key: '',
     gemini_api_key: '',
     openai_api_key: '',
   };

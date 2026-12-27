@@ -27,7 +27,13 @@ import {
   getDashboardStats,
 } from '../src/db.js';
 import { matchQuickReplyRule, matchPersonalRequestKeyword, processIncomingMessage } from '../src/replyEngine.js';
-import { isAiSkipResponse } from '../src/aiService.js';
+import {
+  isAiSkipResponse,
+  generateAiReplyDetailed,
+  resetAiProviderCooldowns,
+  getAiProviderCooldowns,
+  getConfiguredAiProviders,
+} from '../src/aiService.js';
 import { handleSelfChatCommand } from '../src/commands.js';
 import { MessageScheduler } from '../src/scheduler.js';
 import { WhatsAppService } from '../src/whatsapp.js';
@@ -596,4 +602,129 @@ test('PUT /api/settings persists delay and skip settings and simulator reports p
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('AI fallback chain tries Groq -> OpenRouter -> Gemini, cools down exhausted providers, and masks all keys', async () => {
+  const realFetch = globalThis.fetch;
+  resetAiProviderCooldowns();
+
+  setSettings({
+    ai_enabled: true,
+    ai_provider: 'auto',
+    ai_fallback_order: ['groq', 'openrouter', 'gemini'],
+    groq_api_key: 'gsk_test_1',
+    groq_model: 'openai/gpt-oss-120b',
+    openrouter_api_key: 'sk-or-test-1',
+    openrouter_model: 'openrouter/free',
+    gemini_api_key: 'AIza-test-1',
+    gemini_model: 'gemini-2.5-flash',
+    openai_api_key: '',
+  });
+
+  const pub = getPublicSettings();
+  assert.equal(pub.has_groq_key, true);
+  assert.equal(pub.has_openrouter_key, true);
+  assert.equal(pub.has_gemini_key, true);
+  assert.equal(pub.groq_api_key, '');
+  assert.equal(pub.openrouter_api_key, '');
+  assert.equal(pub.gemini_api_key, '');
+  assert.deepEqual(getConfiguredAiProviders(), ['groq', 'openrouter', 'gemini']);
+
+  const statusText = await handleSelfChatCommand('!حالة');
+  assert.match(statusText, /Groq → OpenRouter → Gemini/);
+
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    const body = opts?.body ? JSON.parse(opts.body) : {};
+    calls.push({ url: u, body });
+
+    if (u.includes('api.groq.com')) {
+      assert.equal(body.reasoning_effort, 'low');
+      return new Response('Daily request limit reached', { status: 429 });
+    }
+    if (u.includes('openrouter.ai')) {
+      // Simulate empty content (e.g., reasoning-only response) -> should fall back to Gemini
+      return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('generativelanguage.googleapis.com')) {
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'أهلًا بيك من Gemini!' }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return realFetch(url, opts);
+  };
+
+  try {
+    const first = await generateAiReplyDetailed({ userMessage: 'ازيك؟', force: true });
+    assert.equal(first.provider, 'gemini');
+    assert.equal(first.text, 'أهلًا بيك من Gemini!');
+    assert.equal(first.attempts.length, 3);
+    assert.equal(first.attempts[0].provider, 'groq');
+    assert.equal(first.attempts[0].status, 'error');
+    assert.equal(first.attempts[1].provider, 'openrouter');
+    assert.equal(first.attempts[1].status, 'error');
+    assert.equal(first.attempts[2].provider, 'gemini');
+    assert.equal(first.attempts[2].status, 'ok');
+
+    const cooldowns = getAiProviderCooldowns();
+    assert.ok(cooldowns.groq);
+    assert.ok(cooldowns.openrouter);
+    assert.equal(cooldowns.gemini, undefined);
+
+    // Next call must skip cooled-down Groq & OpenRouter and hit Gemini directly
+    calls.length = 0;
+    const second = await generateAiReplyDetailed({ userMessage: 'سؤال تاني', force: true });
+    assert.equal(second.provider, 'gemini');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.includes('generativelanguage.googleapis.com'));
+
+    // After resetting cooldowns, all providers are retried in order again
+    resetAiProviderCooldowns();
+    assert.deepEqual(getAiProviderCooldowns(), {});
+
+    // Test REST endpoints (/api/settings & /api/ai/test)
+    globalThis.fetch = realFetch;
+    const fakeWa = { getState: () => ({ status: 'disconnected' }), isConnected: () => false };
+    const fakeScheduler = { syncJob: () => {}, cancelJob: () => {}, executeJob: async () => ({ ok: false }) };
+    const app = createServer({ whatsapp: fakeWa, scheduler: fakeScheduler });
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve) => server.once('listening', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+
+    try {
+      const updated = await realFetch(`${base}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ai_provider: 'auto',
+          ai_fallback_order: ['openrouter', 'groq', 'gemini'],
+          groq_api_key: 'gsk_api_saved',
+          openrouter_api_key: 'sk_or_api_saved',
+          groq_model: 'openai/gpt-oss-20b',
+        }),
+      }).then((r) => r.json());
+      assert.deepEqual(updated.ai_fallback_order, ['openrouter', 'groq', 'gemini']);
+      assert.equal(updated.groq_model, 'openai/gpt-oss-20b');
+      assert.equal(updated.has_groq_key, true);
+      assert.equal(updated.groq_api_key, '');
+      assert.equal(updated.has_openrouter_key, true);
+      assert.equal(updated.openrouter_api_key, '');
+
+      const overview = await realFetch(`${base}/api/overview`).then((r) => r.json());
+      assert.deepEqual(overview.aiCooldowns, {});
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    resetAiProviderCooldowns();
+  }
+});
+
 

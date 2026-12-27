@@ -10,7 +10,7 @@ import {
   listContacts,
 } from './db.js';
 import { validateSchedulePayload, validateQuickReplyPayload } from './validation.js';
-import { isAiConfigured } from './aiService.js';
+import { isAiConfigured, getConfiguredAiProviders, AI_PROVIDER_LABELS } from './aiService.js';
 
 function formatLocalDateTime(iso, timezone) {
   if (!iso) return '—';
@@ -83,13 +83,14 @@ export async function handleSelfChatCommand(rawText, { scheduler } = {}) {
     if (['حالة', 'حاله', 'status'].includes(cmd)) {
       const pending = listScheduledMessages().filter((s) => s.is_active && s.status === 'pending').length;
       const activeReplies = listQuickReplies().filter((r) => r.is_active).length;
+      const chain = getConfiguredAiProviders(settings).map((p) => AI_PROVIDER_LABELS[p] || p).join(' → ');
       return [
         '📊 *حالة البوت الآن:*',
         `• الرد التلقائي: ${settings.bot_paused ? '⏸ متوقف مؤقتًا' : '✅ شغال'}`,
         `• رسائل مجدولة قادمة: ${pending}`,
         `• ردود سريعة مفعلة: ${activeReplies}`,
         `• رسالة الترحيب: ${settings.welcome_enabled ? '✅ مفعلة' : '❌ متوقفة'}`,
-        `• الذكاء الاصطناعي: ${isAiConfigured(settings) ? `✅ مفعل (${settings.ai_provider})` : '⚪ غير مفعل'}`,
+        `• الذكاء الاصطناعي: ${isAiConfigured(settings) ? `✅ مفعل (${chain})` : '⚪ غير مفعل'}`,
         `• انتظار ردّك الأول: ${Number(settings.reply_delay_minutes || 0) > 0 ? `${settings.reply_delay_minutes} د` : 'فوري'}`,
         `• تخطي الطلبات الشخصية: ${settings.skip_personal_requests ? '✅ مفعل' : '❌ متوقف'}`,
         `• المنطقة الزمنية: ${settings.timezone}`,
@@ -122,15 +123,17 @@ export async function handleSelfChatCommand(rawText, { scheduler } = {}) {
       if (['تشغيل', 'on', 'enable'].includes(argsText.toLowerCase())) {
         setSettings({ ai_enabled: true });
         const fresh = getAllSettings();
+        const chain = getConfiguredAiProviders(fresh).map((p) => AI_PROVIDER_LABELS[p] || p).join(' → ');
         return isAiConfigured(fresh)
-          ? `✅ تم تفعيل الرد الذكي (${fresh.ai_provider}).`
-          : '⚠️ تم تفعيل الإعداد، لكن لازم تضيف مفتاح API من لوحة التحكم أو ملف .env.';
+          ? `✅ تم تفعيل الرد الذكي (${chain}).`
+          : '⚠️ تم تفعيل الإعداد، لكن لازم تضيف مفتاح API واحد على الأقل (Groq أو OpenRouter أو Gemini) من لوحة التحكم.';
       }
       if (['ايقاف', 'إيقاف', 'off', 'disable'].includes(argsText.toLowerCase())) {
         setSettings({ ai_enabled: false });
         return '⏸ تم إيقاف الرد الذكي.';
       }
-      return `حالة الذكاء الاصطناعي: ${isAiConfigured(settings) ? 'مفعل ✅' : 'غير مفعل ⚪'}`;
+      const chain = getConfiguredAiProviders(settings).map((p) => AI_PROVIDER_LABELS[p] || p).join(' → ');
+      return `حالة الذكاء الاصطناعي: ${isAiConfigured(settings) ? `مفعل ✅ (${chain})` : 'غير مفعل ⚪'}`;
     }
 
     if (['مجدول', 'المجدول', 'schedules'].includes(cmd)) {

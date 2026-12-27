@@ -442,7 +442,7 @@
               <div class="card-head">
                 <div>
                   <h2>الرد الذكي بالذكاء الاصطناعي (اختياري)</h2>
-                  <p class="muted">يدعم Google Gemini وأي مزود متوافق مع OpenAI (مثل Groq / OpenRouter / OpenAI)</p>
+                  <p class="muted">يدعم التبديل التلقائي بين Groq ← OpenRouter ← Gemini لما كوتا أي واحد تخلص</p>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="set-ai-enabled" />
@@ -452,10 +452,13 @@
 
               <div class="form-row">
                 <label class="field">
-                  <span>المزود (Provider)</span>
+                  <span>وضع المزود (Provider)</span>
                   <select id="set-ai-provider">
-                    <option value="gemini">Google Gemini</option>
-                    <option value="openai">OpenAI / Groq / OpenRouter</option>
+                    <option value="auto">تلقائي بالترتيب (موصى به — بدون توقف)</option>
+                    <option value="groq">Groq فقط</option>
+                    <option value="openrouter">OpenRouter فقط</option>
+                    <option value="gemini">Google Gemini فقط</option>
+                    <option value="openai">OpenAI / مزود مخصص فقط</option>
                   </select>
                 </label>
                 <label class="field">
@@ -481,31 +484,117 @@
                 <input type="checkbox" id="set-ai-fallback" />
               </label>
 
-              <div id="gemini-fields" class="form-row">
-                <label class="field">
-                  <span>Gemini API Key <em id="gemini-key-status" class="key-status"></em></span>
-                  <input type="password" id="set-gemini-key" placeholder="اتركه فارغًا للاحتفاظ بالمفتاح الحالي" autocomplete="off" />
-                </label>
-                <label class="field">
-                  <span>الموديل</span>
-                  <input type="text" id="set-gemini-model" class="mono" placeholder="gemini-2.5-flash" />
-                </label>
+              <div id="ai-chain-wrap" class="ai-chain-wrap">
+                <div class="ai-chain-head">
+                  <strong>ترتيب التبديل التلقائي</strong>
+                  <span class="muted">لو الأول خلصت كوتته أو عطّل، بينقل فورًا للي بعده</span>
+                </div>
+                <div id="ai-chain-list" class="ai-chain-list"></div>
               </div>
 
-              <div id="openai-fields" class="form-row hidden">
-                <label class="field">
-                  <span>API Key <em id="openai-key-status" class="key-status"></em></span>
-                  <input type="password" id="set-openai-key" placeholder="اتركه فارغًا للاحتفاظ بالمفتاح الحالي" autocomplete="off" />
-                </label>
-                <label class="field">
-                  <span>Base URL</span>
-                  <input type="text" id="set-openai-url" class="mono" placeholder="https://api.openai.com/v1" />
-                </label>
-                <label class="field">
-                  <span>الموديل</span>
-                  <input type="text" id="set-openai-model" class="mono" placeholder="gpt-4o-mini" />
-                </label>
+              <div class="ai-providers-grid">
+                <div id="groq-fields" class="ai-provider-card">
+                  <div class="ai-provider-head">
+                    <div>
+                      <strong>Groq</strong>
+                      <span class="muted"> — مجاني وبدون فيزا (~100 رد/يوم)</span>
+                    </div>
+                    <em id="groq-key-status" class="key-status"></em>
+                  </div>
+                  <div class="form-row">
+                    <label class="field">
+                      <span>Groq API Key (<a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">احصل عليه</a>)</span>
+                      <input type="password" id="set-groq-key" placeholder="gsk_... (اتركه فارغًا للاحتفاظ بالحالي)" autocomplete="off" />
+                    </label>
+                    <label class="field">
+                      <span>الموديل</span>
+                      <input type="text" id="set-groq-model" class="mono" placeholder="openai/gpt-oss-120b" />
+                    </label>
+                  </div>
+                  <div class="button-row">
+                    <button type="button" class="btn btn-outline btn-sm" data-test-provider="groq">تجربة Groq</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-clear-provider="groq">مسح المفتاح</button>
+                  </div>
+                </div>
+
+                <div id="openrouter-fields" class="ai-provider-card">
+                  <div class="ai-provider-head">
+                    <div>
+                      <strong>OpenRouter</strong>
+                      <span class="muted"> — مجاني وبدون فيزا (~50 رد/يوم)</span>
+                    </div>
+                    <em id="openrouter-key-status" class="key-status"></em>
+                  </div>
+                  <div class="form-row">
+                    <label class="field">
+                      <span>OpenRouter API Key (<a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">احصل عليه</a>)</span>
+                      <input type="password" id="set-openrouter-key" placeholder="sk-or-... (اتركه فارغًا للاحتفاظ بالحالي)" autocomplete="off" />
+                    </label>
+                    <label class="field">
+                      <span>الموديل (لازم ينتهي بـ :free أو openrouter/free)</span>
+                      <input type="text" id="set-openrouter-model" class="mono" placeholder="openrouter/free" />
+                    </label>
+                  </div>
+                  <div class="button-row">
+                    <button type="button" class="btn btn-outline btn-sm" data-test-provider="openrouter">تجربة OpenRouter</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-clear-provider="openrouter">مسح المفتاح</button>
+                  </div>
+                </div>
+
+                <div id="gemini-fields" class="ai-provider-card">
+                  <div class="ai-provider-head">
+                    <div>
+                      <strong>Google Gemini</strong>
+                      <span class="muted"> — مجاني من Google AI Studio</span>
+                    </div>
+                    <em id="gemini-key-status" class="key-status"></em>
+                  </div>
+                  <div class="form-row">
+                    <label class="field">
+                      <span>Gemini API Key (<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">احصل عليه</a>)</span>
+                      <input type="password" id="set-gemini-key" placeholder="AIza... (اتركه فارغًا للاحتفاظ بالحالي)" autocomplete="off" />
+                    </label>
+                    <label class="field">
+                      <span>الموديل</span>
+                      <input type="text" id="set-gemini-model" class="mono" placeholder="gemini-2.5-flash" />
+                    </label>
+                  </div>
+                  <div class="button-row">
+                    <button type="button" class="btn btn-outline btn-sm" data-test-provider="gemini">تجربة Gemini</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-clear-provider="gemini">مسح المفتاح</button>
+                  </div>
+                </div>
               </div>
+
+              <details id="openai-custom-details" class="ai-custom-details">
+                <summary>مزود إضافي / OpenAI مخصص (اختياري)</summary>
+                <div id="openai-fields" class="ai-provider-card" style="margin-top:10px">
+                  <div class="ai-provider-head">
+                    <div>
+                      <strong>OpenAI / مزود متوافق مخصص</strong>
+                    </div>
+                    <em id="openai-key-status" class="key-status"></em>
+                  </div>
+                  <div class="form-row">
+                    <label class="field">
+                      <span>API Key</span>
+                      <input type="password" id="set-openai-key" placeholder="اتركه فارغًا للاحتفاظ بالمفتاح الحالي" autocomplete="off" />
+                    </label>
+                    <label class="field">
+                      <span>Base URL</span>
+                      <input type="text" id="set-openai-url" class="mono" placeholder="https://api.openai.com/v1" />
+                    </label>
+                    <label class="field">
+                      <span>الموديل</span>
+                      <input type="text" id="set-openai-model" class="mono" placeholder="gpt-4o-mini" />
+                    </label>
+                  </div>
+                  <div class="button-row">
+                    <button type="button" class="btn btn-outline btn-sm" data-test-provider="openai">تجربة المزود المخصص</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-clear-provider="openai">مسح المفتاح</button>
+                  </div>
+                </div>
+              </details>
 
               <label class="field">
                 <span>تعليمات الذكاء الاصطناعي (System Prompt — اكتب هنا تفاصيل شغلك وأسعارك ومواعيدك)</span>
@@ -514,8 +603,7 @@
 
               <div class="button-row">
                 <button type="submit" class="btn btn-primary" id="save-settings-btn">حفظ كل الإعدادات</button>
-                <button type="button" class="btn btn-outline" id="test-ai-btn">تجربة رد الذكاء الاصطناعي</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="clear-ai-key-btn">مسح مفتاح الـ AI الحالي</button>
+                <button type="button" class="btn btn-outline" id="test-ai-btn">تجربة السلسلة التلقائية</button>
               </div>
               <div id="ai-test-result" class="simulator-result hidden"></div>
             </div>

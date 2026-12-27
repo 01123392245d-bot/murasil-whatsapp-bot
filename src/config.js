@@ -29,7 +29,19 @@ export const config = {
   sendDelayMaxMs: intFromEnv('SEND_DELAY_MAX_MS', 4500, 500),
   aiDefaults: {
     enabled: String(process.env.AI_ENABLED || '').toLowerCase() === 'true',
-    provider: (process.env.AI_PROVIDER || 'gemini').toLowerCase() === 'openai' ? 'openai' : 'gemini',
+    provider: ['auto', 'groq', 'openrouter', 'gemini', 'openai'].includes(String(process.env.AI_PROVIDER || '').toLowerCase())
+      ? String(process.env.AI_PROVIDER).toLowerCase()
+      : 'auto',
+    fallbackOrder: process.env.AI_FALLBACK_ORDER
+      ? String(process.env.AI_FALLBACK_ORDER)
+          .split(',')
+          .map((s) => s.trim().toLowerCase())
+          .filter((s) => ['groq', 'openrouter', 'gemini', 'openai'].includes(s))
+      : ['groq', 'openrouter', 'gemini'],
+    groqApiKey: process.env.GROQ_API_KEY || '',
+    groqModel: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+    openrouterApiKey: process.env.OPENROUTER_API_KEY || '',
+    openrouterModel: process.env.OPENROUTER_MODEL || 'openrouter/free',
     geminiApiKey: process.env.GEMINI_API_KEY || '',
     geminiModel: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
     openaiApiKey: process.env.OPENAI_API_KEY || '',

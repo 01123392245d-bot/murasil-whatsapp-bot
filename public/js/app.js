@@ -21,6 +21,15 @@ const state = {
     reply: null,
     welcome: null,
   },
+  aiCooldowns: {},
+  aiFallbackOrder: ['groq', 'openrouter', 'gemini'],
+};
+
+const AI_PROVIDER_LABELS = {
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  gemini: 'Google Gemini',
+  openai: 'OpenAI / مخصص',
 };
 
 function mediaFromRecord(rec) {
@@ -592,27 +601,100 @@ function renderSettingsForm() {
   $('set-ignored-jids').value = Array.isArray(s.ignored_jids) ? s.ignored_jids.join('\n') : '';
 
   $('set-ai-enabled').checked = Boolean(s.ai_enabled);
-  $('set-ai-provider').value = s.ai_provider || 'gemini';
+  $('set-ai-provider').value = ['auto', 'groq', 'openrouter', 'gemini', 'openai'].includes(s.ai_provider)
+    ? s.ai_provider
+    : 'auto';
   $('set-ai-scope').value = s.ai_scope || 'private';
   $('set-ai-cooldown').value = s.ai_cooldown_seconds ?? 15;
   $('set-ai-history').value = s.ai_max_history ?? 6;
   $('set-ai-fallback').checked = Boolean(s.ai_fallback_only);
   $('set-ai-prompt').value = s.ai_system_prompt || '';
+  state.aiFallbackOrder = normalizeUiFallbackOrder(s.ai_fallback_order);
+
+  $('set-groq-model').value = s.groq_model || 'openai/gpt-oss-120b';
+  $('set-openrouter-model').value = s.openrouter_model || 'openrouter/free';
   $('set-gemini-model').value = s.gemini_model || 'gemini-2.5-flash';
   $('set-openai-url').value = s.openai_base_url || 'https://api.openai.com/v1';
   $('set-openai-model').value = s.openai_model || 'gpt-4o-mini';
+
+  $('set-groq-key').value = '';
+  $('set-openrouter-key').value = '';
   $('set-gemini-key').value = '';
   $('set-openai-key').value = '';
 
+  $('groq-key-status').textContent = s.has_groq_key ? '(مفتاح محفوظ ✓)' : '(غير مُضاف)';
+  $('openrouter-key-status').textContent = s.has_openrouter_key ? '(مفتاح محفوظ ✓)' : '(غير مُضاف)';
   $('gemini-key-status').textContent = s.has_gemini_key ? '(مفتاح محفوظ ✓)' : '(غير مُضاف)';
   $('openai-key-status').textContent = s.has_openai_key ? '(مفتاح محفوظ ✓)' : '(غير مُضاف)';
+  if (s.has_openai_key || s.ai_provider === 'openai') {
+    $('openai-custom-details').open = true;
+  }
+  renderAiChain();
   updateAiProviderVisibility();
+}
+
+function normalizeUiFallbackOrder(order) {
+  const base = Array.isArray(order) ? order : [];
+  const allowed = ['groq', 'openrouter', 'gemini', 'openai'];
+  const out = [];
+  for (const p of base) {
+    if (allowed.includes(p) && !out.includes(p)) out.push(p);
+  }
+  for (const p of ['groq', 'openrouter', 'gemini']) {
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+function renderAiChain() {
+  const el = $('ai-chain-list');
+  if (!el) return;
+  const s = state.settings || {};
+  const hasKeyMap = {
+    groq: Boolean(s.has_groq_key),
+    openrouter: Boolean(s.has_openrouter_key),
+    gemini: Boolean(s.has_gemini_key),
+    openai: Boolean(s.has_openai_key),
+  };
+  const order = state.aiFallbackOrder.filter((p) => p !== 'openai' || hasKeyMap.openai);
+  const cooldowns = state.aiCooldowns || {};
+
+  el.innerHTML = order
+    .map((p, idx) => {
+      const cd = cooldowns[p];
+      let badgeHtml = hasKeyMap[p]
+        ? '<span class="badge badge-success">مفعل ✓</span>'
+        : '<span class="badge badge-neutral">غير مُضاف</span>';
+      if (cd && cd.remainingSeconds > 0) {
+        badgeHtml = `<span class="badge badge-warn">في انتظار مؤقت (${escapeHtml(cd.reason || `${cd.remainingSeconds}ث`)})</span>`;
+      }
+      return `
+      <div class="ai-chain-item">
+        <div class="ai-chain-info">
+          <span class="ai-chain-step">${idx + 1}</span>
+          <strong>${escapeHtml(AI_PROVIDER_LABELS[p] || p)}</strong>
+          ${badgeHtml}
+        </div>
+        <div class="ai-chain-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-move-chain="up" data-provider="${escapeHtml(p)}" ${idx === 0 ? 'disabled' : ''} title="تقديم">↑</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-move-chain="down" data-provider="${escapeHtml(p)}" ${idx === order.length - 1 ? 'disabled' : ''} title="تأخير">↓</button>
+        </div>
+      </div>`;
+    })
+    .join('');
 }
 
 function updateAiProviderVisibility() {
   const provider = $('set-ai-provider').value;
-  $('gemini-fields').classList.toggle('hidden', provider !== 'gemini');
-  $('openai-fields').classList.toggle('hidden', provider !== 'openai');
+  const isAuto = provider === 'auto';
+  $('ai-chain-wrap').classList.toggle('hidden', !isAuto);
+  $('groq-fields').classList.toggle('hidden', !isAuto && provider !== 'groq');
+  $('openrouter-fields').classList.toggle('hidden', !isAuto && provider !== 'openrouter');
+  $('gemini-fields').classList.toggle('hidden', !isAuto && provider !== 'gemini');
+  $('openai-custom-details').classList.toggle('hidden', !isAuto && provider !== 'openai');
+  if (provider === 'openai') {
+    $('openai-custom-details').open = true;
+  }
 }
 
 function formatCommandHtml(cmd) {
@@ -889,6 +971,7 @@ async function loadOverview() {
   state.contacts = data.contacts;
   state.logs = data.logs;
   state.activity = data.activity;
+  state.aiCooldowns = data.aiCooldowns || {};
   if (data.maxUploadMb) {
     state.maxUploadMb = data.maxUploadMb;
     if ($('max-upload-label')) $('max-upload-label').textContent = data.maxUploadMb;
@@ -1291,22 +1374,30 @@ function bindEvents() {
       ignored_jids: $('set-ignored-jids').value,
       ai_enabled: $('set-ai-enabled').checked,
       ai_provider: $('set-ai-provider').value,
+      ai_fallback_order: state.aiFallbackOrder,
       ai_scope: $('set-ai-scope').value,
       ai_cooldown_seconds: Number($('set-ai-cooldown').value) || 0,
       ai_max_history: Number($('set-ai-history').value) || 0,
       ai_fallback_only: $('set-ai-fallback').checked,
       ai_system_prompt: $('set-ai-prompt').value,
+      groq_model: $('set-groq-model').value.trim(),
+      openrouter_model: $('set-openrouter-model').value.trim(),
       gemini_model: $('set-gemini-model').value.trim(),
       openai_base_url: $('set-openai-url').value.trim(),
       openai_model: $('set-openai-model').value.trim(),
     };
+    const grKey = $('set-groq-key').value.trim();
+    const orKey = $('set-openrouter-key').value.trim();
     const gKey = $('set-gemini-key').value.trim();
     const oKey = $('set-openai-key').value.trim();
+    if (grKey) payload.groq_api_key = grKey;
+    if (orKey) payload.openrouter_api_key = orKey;
     if (gKey) payload.gemini_api_key = gKey;
     if (oKey) payload.openai_api_key = oKey;
 
     try {
       state.settings = await api('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+      state.aiCooldowns = {};
       renderSettingsForm();
       renderStats();
       toast('تم حفظ كل الإعدادات بنجاح', 'success');
@@ -1315,31 +1406,73 @@ function bindEvents() {
     }
   });
 
-  $('test-ai-btn').addEventListener('click', async () => {
+  async function runAiTest(provider = null) {
     const out = $('ai-test-result');
     out.classList.remove('hidden');
-    out.textContent = 'جارٍ تجربة الذكاء الاصطناعي...';
+    out.textContent = provider
+      ? `جارٍ تجربة ${AI_PROVIDER_LABELS[provider] || provider}...`
+      : 'جارٍ تجربة سلسلة الذكاء الاصطناعي التلقائية...';
     try {
       const res = await api('/api/ai/test', {
         method: 'POST',
-        body: JSON.stringify({ message: 'أهلاً، ممكن تقولي تفاصيل الخدمة والمواعيد؟' }),
+        body: JSON.stringify({
+          message: 'أهلاً، ممكن تقولي تفاصيل الخدمة والمواعيد؟',
+          ...(provider ? { provider } : {}),
+        }),
       });
-      out.innerHTML = `<span class="badge badge-success">رد الذكاء الاصطناعي</span><div class="sim-bubble" style="margin-top:6px">${escapeHtml(res.reply || '(رد فارغ)')}</div>`;
+      if (res.aiCooldowns) {
+        state.aiCooldowns = res.aiCooldowns;
+        renderAiChain();
+      }
+      const provLabel = AI_PROVIDER_LABELS[res.provider] || res.provider || 'AI';
+      const failedAttempts = (res.attempts || []).filter((a) => a.status !== 'ok');
+      const fallbackNote = failedAttempts.length
+        ? `<div class="muted" style="margin-top:4px">تم التحويل تلقائيًا بعد تعذر: ${failedAttempts.map((a) => escapeHtml(AI_PROVIDER_LABELS[a.provider] || a.provider)).join('، ')}</div>`
+        : '';
+      out.innerHTML = `<span class="badge badge-success">رد عبر ${escapeHtml(provLabel)} (${escapeHtml(res.model || '')})</span>${fallbackNote}<div class="sim-bubble" style="margin-top:6px">${escapeHtml(res.reply || '(رد فارغ)')}</div>`;
     } catch (err) {
       out.innerHTML = `<div class="form-error">${escapeHtml(err.message)}</div>`;
     }
-  });
+  }
 
-  $('clear-ai-key-btn').addEventListener('click', async () => {
-    const provider = $('set-ai-provider').value;
-    if (!confirm(`متأكد من مسح مفتاح ${provider} المحفوظ؟`)) return;
-    try {
-      const body = provider === 'openai' ? { clear_openai_key: true } : { clear_gemini_key: true };
-      state.settings = await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
-      renderSettingsForm();
-      toast('تم مسح المفتاح', 'info');
-    } catch (err) {
-      toast(err.message, 'error');
+  $('test-ai-btn').addEventListener('click', () => runAiTest(null));
+
+  $('settings-form').addEventListener('click', async (e) => {
+    const moveBtn = e.target.closest('button[data-move-chain]');
+    if (moveBtn) {
+      const provider = moveBtn.dataset.provider;
+      const dir = moveBtn.dataset.moveChain;
+      const idx = state.aiFallbackOrder.indexOf(provider);
+      const target = dir === 'up' ? idx - 1 : idx + 1;
+      if (idx >= 0 && target >= 0 && target < state.aiFallbackOrder.length) {
+        const copy = [...state.aiFallbackOrder];
+        [copy[idx], copy[target]] = [copy[target], copy[idx]];
+        state.aiFallbackOrder = copy;
+        renderAiChain();
+      }
+      return;
+    }
+
+    const testBtn = e.target.closest('button[data-test-provider]');
+    if (testBtn) {
+      await runAiTest(testBtn.dataset.testProvider);
+      return;
+    }
+
+    const clearBtn = e.target.closest('button[data-clear-provider]');
+    if (clearBtn) {
+      const provider = clearBtn.dataset.clearProvider;
+      const label = AI_PROVIDER_LABELS[provider] || provider;
+      if (!confirm(`متأكد من مسح مفتاح ${label} المحفوظ؟`)) return;
+      try {
+        const body = { [`clear_${provider}_key`]: true };
+        state.settings = await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
+        delete state.aiCooldowns[provider];
+        renderSettingsForm();
+        toast(`تم مسح مفتاح ${label}`, 'info');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
     }
   });
 

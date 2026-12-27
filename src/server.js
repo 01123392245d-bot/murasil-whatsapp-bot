@@ -41,7 +41,13 @@ import {
   deleteMediaFileIfUnused,
 } from './media.js';
 import { processIncomingMessage } from './replyEngine.js';
-import { generateAiReply } from './aiService.js';
+import {
+  generateAiReplyDetailed,
+  VALID_AI_PROVIDERS,
+  normalizeFallbackOrder,
+  resetAiProviderCooldowns,
+  getAiProviderCooldowns,
+} from './aiService.js';
 
 const AUTH_COOKIE_NAME = 'murasil_auth';
 
@@ -152,6 +158,7 @@ export function createServer({ whatsapp, scheduler }) {
       contacts: listContacts(),
       logs: listMessageLogs(60),
       activity: getRecentActivity(60),
+      aiCooldowns: getAiProviderCooldowns(),
       maxUploadMb: config.maxUploadMb,
       exposedWarning: config.host === '0.0.0.0' && !config.dashboardPassword,
     });
@@ -534,8 +541,11 @@ export function createServer({ whatsapp, scheduler }) {
             .map((v) => v.trim())
             .filter(Boolean);
     }
-    if (body.ai_provider && ['gemini', 'openai'].includes(body.ai_provider)) {
+    if (body.ai_provider && ['auto', ...VALID_AI_PROVIDERS].includes(body.ai_provider)) {
       patch.ai_provider = body.ai_provider;
+    }
+    if (body.ai_fallback_order !== undefined) {
+      patch.ai_fallback_order = normalizeFallbackOrder(body.ai_fallback_order);
     }
     if (body.ai_scope && ['private', 'group', 'both'].includes(body.ai_scope)) {
       patch.ai_scope = body.ai_scope;
@@ -549,6 +559,8 @@ export function createServer({ whatsapp, scheduler }) {
     if (body.ai_system_prompt !== undefined) {
       patch.ai_system_prompt = String(body.ai_system_prompt).slice(0, 4000);
     }
+    if (body.groq_model !== undefined) patch.groq_model = String(body.groq_model).trim() || 'openai/gpt-oss-120b';
+    if (body.openrouter_model !== undefined) patch.openrouter_model = String(body.openrouter_model).trim() || 'openrouter/free';
     if (body.gemini_model !== undefined) patch.gemini_model = String(body.gemini_model).trim() || 'gemini-2.5-flash';
     if (body.openai_model !== undefined) patch.openai_model = String(body.openai_model).trim() || 'gpt-4o-mini';
     if (body.openai_base_url !== undefined) {
@@ -559,15 +571,36 @@ export function createServer({ whatsapp, scheduler }) {
       patch.openai_base_url = cleaned || 'https://api.openai.com/v1';
     }
     // مفاتيح API تُحدَّث فقط لو أُرسل نص غير فارغ أو طُلب مسحها صراحة
+    if (typeof body.groq_api_key === 'string' && body.groq_api_key.trim()) {
+      patch.groq_api_key = body.groq_api_key.trim();
+      resetAiProviderCooldowns('groq');
+    } else if (body.clear_groq_key) {
+      patch.groq_api_key = '';
+      resetAiProviderCooldowns('groq');
+    }
+    if (typeof body.openrouter_api_key === 'string' && body.openrouter_api_key.trim()) {
+      patch.openrouter_api_key = body.openrouter_api_key.trim();
+      resetAiProviderCooldowns('openrouter');
+    } else if (body.clear_openrouter_key) {
+      patch.openrouter_api_key = '';
+      resetAiProviderCooldowns('openrouter');
+    }
     if (typeof body.gemini_api_key === 'string' && body.gemini_api_key.trim()) {
       patch.gemini_api_key = body.gemini_api_key.trim();
+      resetAiProviderCooldowns('gemini');
     } else if (body.clear_gemini_key) {
       patch.gemini_api_key = '';
+      resetAiProviderCooldowns('gemini');
     }
     if (typeof body.openai_api_key === 'string' && body.openai_api_key.trim()) {
       patch.openai_api_key = body.openai_api_key.trim();
+      resetAiProviderCooldowns('openai');
     } else if (body.clear_openai_key) {
       patch.openai_api_key = '';
+      resetAiProviderCooldowns('openai');
+    }
+    if (body.groq_model !== undefined || body.openrouter_model !== undefined || body.gemini_model !== undefined || body.openai_model !== undefined) {
+      resetAiProviderCooldowns();
     }
 
     const updated = setSettings(patch);
@@ -583,8 +616,23 @@ export function createServer({ whatsapp, scheduler }) {
     asyncHandler(async (req, res) => {
       const settings = getAllSettings();
       const prompt = String(req.body?.message || 'أهلاً، ممكن تقولي مواعيد الشغل؟').trim();
-      const reply = await generateAiReply({ userMessage: prompt, history: [], settings, force: true });
-      res.json({ ok: true, reply });
+      const rawProv = String(req.body?.provider || '').trim().toLowerCase();
+      const forceProvider = VALID_AI_PROVIDERS.includes(rawProv) ? rawProv : null;
+      const result = await generateAiReplyDetailed({
+        userMessage: prompt,
+        history: [],
+        settings,
+        force: true,
+        forceProvider,
+      });
+      res.json({
+        ok: true,
+        reply: result?.text || '',
+        provider: result?.provider || '',
+        model: result?.model || '',
+        attempts: result?.attempts || [],
+        aiCooldowns: getAiProviderCooldowns(),
+      });
     }),
   );
 

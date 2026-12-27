@@ -12,7 +12,7 @@ import {
   appendAiHistory,
 } from './db.js';
 import { getLocalDayKey } from './validation.js';
-import { isAiConfigured, safeGenerateAiReply, isAiSkipResponse } from './aiService.js';
+import { isAiConfigured, safeGenerateAiReplyDetailed, isAiSkipResponse } from './aiService.js';
 
 function scopeAllows(scope, isGroup) {
   if (scope === 'both') return true;
@@ -235,18 +235,20 @@ export async function processIncomingMessage({
     const lastAiTs = dryRun ? 0 : getCooldownTimestamp(chatJid, 'ai');
     if (dryRun || aiCooldownMs === 0 || nowMs - lastAiTs >= aiCooldownMs) {
       const history = dryRun ? [] : getAiHistory(chatJid, settings.ai_max_history);
-      const aiText = await safeGenerateAiReply({
+      const aiRes = await safeGenerateAiReplyDetailed({
         userMessage: text,
         history,
         settings,
         force: false,
       });
+      const aiText = aiRes?.text || null;
       if (aiText && settings.skip_personal_requests && isAiSkipResponse(aiText)) {
         aiSkippedPersonal = true;
       } else if (aiText) {
         actions.push({
           source: 'ai',
-          provider: settings.ai_provider,
+          provider: aiRes.provider,
+          model: aiRes.model,
           text: aiText,
         });
         if (!dryRun) {
