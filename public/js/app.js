@@ -601,7 +601,19 @@ function renderSettingsForm() {
   $('set-timezone').value = s.timezone || 'Africa/Cairo';
   $('set-country-code').value = s.default_country_code || '20';
   $('set-global-cooldown').value = s.global_cooldown_seconds ?? 8;
-  $('set-reply-delay').value = s.reply_delay_minutes ?? 4;
+  const delaySecs =
+    s.reply_delay_seconds !== undefined && s.reply_delay_seconds !== null
+      ? Number(s.reply_delay_seconds) || 0
+      : Math.round((Number(s.reply_delay_minutes ?? 4) || 0) * 60);
+  if (delaySecs > 0 && delaySecs % 60 === 0) {
+    $('set-reply-delay-unit').value = 'minutes';
+    $('set-reply-delay-value').value = delaySecs / 60;
+  } else {
+    $('set-reply-delay-unit').value = 'seconds';
+    $('set-reply-delay-value').value = delaySecs;
+  }
+  $('set-gap-min').value = s.reply_gap_min_seconds ?? 10;
+  $('set-gap-max').value = s.reply_gap_max_seconds ?? 25;
   $('set-delay-applies-to').value = s.delay_applies_to === 'ai_only' ? 'ai_only' : 'all';
   $('set-skip-personal').checked = Boolean(s.skip_personal_requests);
   $('set-skip-keywords').value = Array.isArray(s.skip_keywords) ? s.skip_keywords.join('، ') : '';
