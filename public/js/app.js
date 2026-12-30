@@ -23,6 +23,9 @@ const state = {
   },
   aiCooldowns: {},
   aiFallbackOrder: ['groq', 'openrouter', 'gemini'],
+  aiKnowledge: [],
+  pendingQuestions: [],
+  coachHistory: [],
 };
 
 const AI_PROVIDER_LABELS = {
@@ -126,6 +129,10 @@ const VIEW_META = {
   automation: {
     title: 'الترحيب والذكاء الاصطناعي',
     subtitle: 'ضبط رسالة الترحيب وقواعد الحماية ومزود الذكاء الاصطناعي',
+  },
+  coach: {
+    title: 'تدريب الذكاء الاصطناعي',
+    subtitle: 'كلّمه وعلّمه إزاي يجاوب، راجع الأسئلة المعلّقة، وسجّل له المعلومات مباشرة',
   },
   commands: {
     title: 'أوامر واتساب وجهات الاتصال',
@@ -411,6 +418,9 @@ function renderStats() {
   $('stat-contacts-summary').textContent = `${s.contactsCount ?? 0} جهة · ${s.groupsCount ?? 0} جروب`;
   $('nav-schedules-count').textContent = s.pendingSchedules ?? 0;
   $('nav-replies-count').textContent = s.activeQuickReplies ?? 0;
+  const pqCount = s.pendingQuestionsCount ?? state.pendingQuestions.length ?? 0;
+  if ($('nav-coach-count')) $('nav-coach-count').textContent = pqCount;
+  if ($('pending-questions-badge')) $('pending-questions-badge').textContent = pqCount;
 
   const paused = Boolean(state.settings?.bot_paused);
   const btn = $('global-bot-toggle');
@@ -972,12 +982,15 @@ async function loadOverview() {
   state.logs = data.logs;
   state.activity = data.activity;
   state.aiCooldowns = data.aiCooldowns || {};
+  state.aiKnowledge = Array.isArray(data.aiKnowledge) ? data.aiKnowledge : [];
+  state.pendingQuestions = Array.isArray(data.pendingQuestions) ? data.pendingQuestions : [];
   if (data.maxUploadMb) {
     state.maxUploadMb = data.maxUploadMb;
     if ($('max-upload-label')) $('max-upload-label').textContent = data.maxUploadMb;
   }
   $('security-warning').classList.toggle('hidden', !data.exposedWarning);
   renderSettingsForm();
+  renderCoach();
   renderAll();
   connectEvents();
 }
@@ -1364,7 +1377,15 @@ function bindEvents() {
       timezone: $('set-timezone').value,
       default_country_code: $('set-country-code').value.trim(),
       global_cooldown_seconds: Number($('set-global-cooldown').value) || 0,
-      reply_delay_minutes: $('set-reply-delay').value.trim() === '' ? 4 : Number($('set-reply-delay').value),
+      reply_delay_seconds: (() => {
+        const raw = Number($('set-reply-delay-value').value);
+        const unit = $('set-reply-delay-unit').value;
+        if (!Number.isFinite(raw) || raw < 0) return 240;
+        const secs = unit === 'minutes' ? Math.round(raw * 60) : Math.round(raw);
+        return Math.max(0, Math.min(7200, secs));
+      })(),
+      reply_gap_min_seconds: Math.max(0, Math.min(300, Number($('set-gap-min').value) || 0)),
+      reply_gap_max_seconds: Math.max(0, Math.min(300, Number($('set-gap-max').value) || 0)),
       delay_applies_to: $('set-delay-applies-to').value,
       skip_personal_requests: $('set-skip-personal').checked,
       skip_keywords: $('set-skip-keywords').value,
@@ -1515,6 +1536,234 @@ function bindEvents() {
     document.querySelectorAll('#log-source-filters .pill').forEach((p) => p.classList.toggle('active', p === btn));
     renderLogs();
   });
+
+  // Delay quick presets
+  $('delay-presets')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-delay-sec]');
+    if (!btn) return;
+    const secs = Number(btn.dataset.delaySec) || 0;
+    if (secs > 0 && secs % 60 === 0) {
+      $('set-reply-delay-unit').value = 'minutes';
+      $('set-reply-delay-value').value = secs / 60;
+    } else {
+      $('set-reply-delay-unit').value = 'seconds';
+      $('set-reply-delay-value').value = secs;
+    }
+    toast(`تم ضبط التأخير على ${btn.textContent.trim()} — اضغط «حفظ كل الإعدادات»`, 'info');
+  });
+
+  // AI Coach chat
+  $('coach-clear-chat-btn')?.addEventListener('click', () => {
+    state.coachHistory = [];
+    $('coach-chat-log').innerHTML =
+      '<div class="coach-msg coach-bot">أهلًا يا باشا! قولي تفاصيل شغلك أو أي سؤال ممكن ييجي على واتساب وإزاي عاوزني أرد عليه، وأنا هحفظه وأتعلمه فورًا.</div>';
+  });
+
+  $('coach-mic-btn')?.addEventListener('click', () => {
+    startArabicVoiceInput($('coach-chat-input'), $('coach-mic-btn'));
+  });
+
+  $('kb-mic-btn')?.addEventListener('click', () => {
+    startArabicVoiceInput($('kb-answer'), $('kb-mic-btn'));
+  });
+
+  $('coach-chat-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('coach-chat-input');
+    const msg = input.value.trim();
+    if (!msg) return;
+    input.value = '';
+    appendCoachMessage('user', msg);
+    const sendBtn = $('coach-send-btn');
+    sendBtn.disabled = true;
+    try {
+      const res = await api('/api/ai/coach', {
+        method: 'POST',
+        body: JSON.stringify({ message: msg, history: state.coachHistory }),
+      });
+      state.coachHistory.push({ role: 'user', content: msg });
+      state.coachHistory.push({ role: 'assistant', content: res.reply || '' });
+      if (state.coachHistory.length > 16) state.coachHistory = state.coachHistory.slice(-16);
+      appendCoachMessage('bot', res.reply || 'تمام، تم التحديث.');
+      if (Array.isArray(res.saved) && res.saved.length > 0) {
+        state.aiKnowledge = [...res.saved, ...state.aiKnowledge];
+        renderCoach();
+        toast(`اتحفظت ${res.saved.length} معلومة جديدة في ذاكرة البوت ✓`, 'success');
+      }
+    } catch (err) {
+      appendCoachMessage('bot', `حصل خطأ: ${err.message}`);
+    } finally {
+      sendBtn.disabled = false;
+    }
+  });
+
+  // Knowledge base direct form
+  $('knowledge-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const question = $('kb-question').value.trim();
+    const answer = $('kb-answer').value.trim();
+    if (!answer) return;
+    try {
+      const created = await api('/api/ai/knowledge', {
+        method: 'POST',
+        body: JSON.stringify({ question, answer }),
+      });
+      state.aiKnowledge.unshift(created);
+      $('kb-question').value = '';
+      $('kb-answer').value = '';
+      renderCoach();
+      toast('تم حفظ المعلومة وتعلّمها فورًا ✓', 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // Knowledge base delete
+  $('knowledge-list')?.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-del-kb]');
+    if (!btn) return;
+    const id = Number(btn.dataset.delKb);
+    try {
+      await api(`/api/ai/knowledge/${id}`, { method: 'DELETE' });
+      state.aiKnowledge = state.aiKnowledge.filter((k) => Number(k.id) !== id);
+      renderCoach();
+      toast('تم حذف المعلومة', 'info');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
+  // Pending questions answer / dismiss
+  $('pending-questions-list')?.addEventListener('click', async (e) => {
+    const ansBtn = e.target.closest('button[data-answer-pq]');
+    if (ansBtn) {
+      const id = Number(ansBtn.dataset.answerPq);
+      const input = $(`pq-ans-${id}`);
+      const answer = input?.value?.trim() || '';
+      if (!answer) {
+        toast('اكتب الإجابة الأول قبل الحفظ', 'error');
+        return;
+      }
+      try {
+        const res = await api(`/api/ai/pending-questions/${id}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({ answer }),
+        });
+        state.pendingQuestions = state.pendingQuestions.filter((q) => Number(q.id) !== id);
+        if (res.knowledge) state.aiKnowledge.unshift(res.knowledge);
+        renderCoach();
+        renderStats();
+        toast('البوت حفظ الإجابة وهيرد بيها تلقائيًا بعد كده ✓', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      return;
+    }
+    const disBtn = e.target.closest('button[data-dismiss-pq]');
+    if (disBtn) {
+      const id = Number(disBtn.dataset.dismissPq);
+      try {
+        await api(`/api/ai/pending-questions/${id}/dismiss`, { method: 'POST' });
+        state.pendingQuestions = state.pendingQuestions.filter((q) => Number(q.id) !== id);
+        renderCoach();
+        renderStats();
+        toast('تم تجاهل السؤال', 'info');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+  });
+}
+
+function appendCoachMessage(role, text) {
+  const log = $('coach-chat-log');
+  if (!log) return;
+  const div = document.createElement('div');
+  div.className = `coach-msg ${role === 'user' ? 'coach-user' : 'coach-bot'}`;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function startArabicVoiceInput(targetInput, btn) {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    toast('الإملاء الصوتي غير مدعوم في المتصفح ده — استخدم مايك الكيبورد في موبايلك.', 'info');
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = 'ar-EG';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  const origLabel = btn.textContent;
+  btn.textContent = '🔴 جارٍ الاستماع...';
+  btn.disabled = true;
+  rec.onresult = (event) => {
+    const transcript = event.results?.[0]?.[0]?.transcript || '';
+    if (transcript) {
+      targetInput.value = targetInput.value ? `${targetInput.value} ${transcript}` : transcript;
+      targetInput.focus();
+    }
+  };
+  rec.onerror = () => {
+    toast('تعذر سماع الصوت — جرّب تاني أو استخدم مايك الكيبورد.', 'error');
+  };
+  rec.onend = () => {
+    btn.textContent = origLabel;
+    btn.disabled = false;
+  };
+  rec.start();
+}
+
+function renderCoach() {
+  const pqList = $('pending-questions-list');
+  const kbList = $('knowledge-list');
+  if ($('nav-coach-count')) $('nav-coach-count').textContent = state.pendingQuestions.length;
+  if ($('pending-questions-badge')) $('pending-questions-badge').textContent = state.pendingQuestions.length;
+
+  if (pqList) {
+    if (!state.pendingQuestions.length) {
+      pqList.innerHTML = '<div class="muted">مفيش أسئلة معلّقة دلوقتي — أول ما حد يسأل سؤال جديد البوت معرفوش هيظهرلك هنا.</div>';
+    } else {
+      pqList.innerHTML = state.pendingQuestions
+        .map(
+          (q) => `
+        <div class="coach-item">
+          <div class="coach-item-head">
+            <strong>${escapeHtml(q.question)}</strong>
+            <span class="badge badge-neutral">${escapeHtml(q.sender_name || q.chat_jid || 'محادثة')}</span>
+          </div>
+          <div class="coach-answer-row">
+            <input type="text" id="pq-ans-${q.id}" placeholder="اكتب الإجابة عشان البوت يتعلمها..." />
+            <button type="button" class="btn btn-primary btn-sm" data-answer-pq="${q.id}">حفظ وتعلّم</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-dismiss-pq="${q.id}">تجاهل</button>
+          </div>
+        </div>`,
+        )
+        .join('');
+    }
+  }
+
+  if (kbList) {
+    if (!state.aiKnowledge.length) {
+      kbList.innerHTML = '<div class="muted">لسه مفيش معلومات محفوظة — اكتب معلومة فوق أو كلّم المدرّب في الشات.</div>';
+    } else {
+      kbList.innerHTML = state.aiKnowledge
+        .map(
+          (k) => `
+        <div class="coach-item">
+          <div class="coach-item-head">
+            <div>
+              <strong>${escapeHtml(k.question)}</strong>
+              <div class="muted" style="margin-top:4px">${escapeHtml(k.answer)}</div>
+            </div>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-del-kb="${k.id}">حذف</button>
+          </div>
+        </div>`,
+        )
+        .join('');
+    }
+  }
 }
 
 async function init() {

@@ -27,6 +27,9 @@ const DEFAULT_SETTINGS = {
   quick_replies_enabled: true,
   global_cooldown_seconds: 8,
   reply_delay_minutes: 4, // انتظار رد صاحب الرقم أولًا قبل الرد التلقائي (0 = فوري)
+  reply_delay_seconds: 240, // نفس التأخير بالثواني لدقة أعلى (0..7200 = فوري إلى 120 دقيقة)
+  reply_gap_min_seconds: 10, // أقل فاصل عشوائي بالثواني بين رد محادثة والتي تليها
+  reply_gap_max_seconds: 25, // أقصى فاصل عشوائي بالثواني بين رد محادثة والتي تليها
   delay_applies_to: 'all', // 'all' | 'ai_only'
   skip_personal_requests: true,
   skip_keywords: [
@@ -238,6 +241,29 @@ function createSchema() {
     CREATE INDEX IF NOT EXISTS idx_ai_history_chat ON ai_history(chat_jid, id);
     CREATE INDEX IF NOT EXISTS idx_logs_created ON message_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_schedules_status ON scheduled_messages(is_active, status);
+
+    CREATE TABLE IF NOT EXISTS ai_knowledge (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      question TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pending_questions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_jid TEXT NOT NULL,
+      sender_name TEXT NOT NULL DEFAULT '',
+      question TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT 'unanswered',
+      status TEXT NOT NULL DEFAULT 'pending',
+      answer TEXT,
+      created_at TEXT NOT NULL,
+      answered_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pending_questions_status ON pending_questions(status, id DESC);
   `);
 
   // ترقية آمنة لقواعد البيانات القديمة بدون فقدان البيانات
@@ -799,6 +825,8 @@ export function getDashboardStats() {
   const contactsCount = queryOne('SELECT COUNT(*) AS count FROM contacts WHERE is_group = 0');
   const groupsCount = queryOne('SELECT COUNT(*) AS count FROM contacts WHERE is_group = 1');
   const totalHits = queryOne('SELECT COALESCE(SUM(hit_count), 0) AS total FROM quick_replies');
+  const pendingQuestionsCount = queryOne("SELECT COUNT(*) AS count FROM pending_questions WHERE status = 'pending'");
+  const aiKnowledgeCount = queryOne('SELECT COUNT(*) AS count FROM ai_knowledge');
 
   return {
     pendingSchedules: Number(pendingSchedules?.count || 0),
@@ -811,5 +839,82 @@ export function getDashboardStats() {
     contactsCount: Number(contactsCount?.count || 0),
     groupsCount: Number(groupsCount?.count || 0),
     totalQuickReplyHits: Number(totalHits?.total || 0),
+    pendingQuestionsCount: Number(pendingQuestionsCount?.count || 0),
+    aiKnowledgeCount: Number(aiKnowledgeCount?.count || 0),
   };
+}
+
+// ==========================================
+// AI Knowledge Base & Pending Questions (AI Coach)
+// ==========================================
+export function listAiKnowledge() {
+  return queryAll('SELECT * FROM ai_knowledge ORDER BY id DESC LIMIT 200');
+}
+
+export function createAiKnowledge({ question, answer, source = 'manual' }) {
+  const q = String(question || '').trim().slice(0, 600);
+  const a = String(answer || '').trim().slice(0, 2000);
+  if (!a) return null;
+  const ts = nowIso();
+  const res = runSql(
+    `INSERT INTO ai_knowledge (question, answer, source, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [q || 'معلومة عامة', a, String(source || 'manual').slice(0, 32), ts, ts],
+  );
+  const row = queryOne('SELECT * FROM ai_knowledge WHERE id = ?', [res.lastInsertRowid]);
+  emitEvent('stats', getDashboardStats());
+  return row;
+}
+
+export function deleteAiKnowledge(id) {
+  db.run('DELETE FROM ai_knowledge WHERE id = ?', [Number(id)]);
+  persistDbNow();
+  emitEvent('stats', getDashboardStats());
+}
+
+export function listPendingQuestions(status = 'pending', limit = 60) {
+  const lim = Math.max(1, Math.min(200, Number(limit) || 60));
+  if (status === 'all') {
+    return queryAll('SELECT * FROM pending_questions ORDER BY id DESC LIMIT ?', [lim]);
+  }
+  return queryAll('SELECT * FROM pending_questions WHERE status = ? ORDER BY id DESC LIMIT ?', [status, lim]);
+}
+
+export function addPendingQuestion({ chatJid, senderName = '', question, reason = 'unanswered' }) {
+  const q = String(question || '').trim().slice(0, 1000);
+  if (!q || q.length < 2) return null;
+  const existing = queryOne(
+    "SELECT * FROM pending_questions WHERE status = 'pending' AND LOWER(TRIM(question)) = LOWER(TRIM(?)) LIMIT 1",
+    [q],
+  );
+  if (existing) return existing;
+  const res = runSql(
+    `INSERT INTO pending_questions (chat_jid, sender_name, question, reason, status, created_at)
+     VALUES (?, ?, ?, ?, 'pending', ?)`,
+    [String(chatJid || ''), String(senderName || '').slice(0, 120), q, String(reason || 'unanswered').slice(0, 64), nowIso()],
+  );
+  const row = queryOne('SELECT * FROM pending_questions WHERE id = ?', [res.lastInsertRowid]);
+  emitEvent('pendingQuestion', row);
+  emitEvent('stats', getDashboardStats());
+  return row;
+}
+
+export function answerPendingQuestion(id, answerText) {
+  const row = queryOne('SELECT * FROM pending_questions WHERE id = ?', [Number(id)]);
+  if (!row) return null;
+  const a = String(answerText || '').trim().slice(0, 2000);
+  if (!a) return null;
+  const ts = nowIso();
+  db.run("UPDATE pending_questions SET status = 'answered', answer = ?, answered_at = ? WHERE id = ?", [a, ts, Number(id)]);
+  persistDbNow();
+  const learned = createAiKnowledge({ question: row.question, answer: a, source: 'pending_question' });
+  const updated = queryOne('SELECT * FROM pending_questions WHERE id = ?', [Number(id)]);
+  emitEvent('stats', getDashboardStats());
+  return { pendingQuestion: updated, knowledge: learned };
+}
+
+export function dismissPendingQuestion(id) {
+  db.run("UPDATE pending_questions SET status = 'dismissed' WHERE id = ?", [Number(id)]);
+  persistDbNow();
+  emitEvent('stats', getDashboardStats());
 }

@@ -24,6 +24,12 @@ import {
   listContacts,
   listMessageLogs,
   countMediaReferences,
+  listAiKnowledge,
+  createAiKnowledge,
+  deleteAiKnowledge,
+  listPendingQuestions,
+  answerPendingQuestion,
+  dismissPendingQuestion,
 } from './db.js';
 import {
   validateSchedulePayload,
@@ -159,6 +165,8 @@ export function createServer({ whatsapp, scheduler }) {
       logs: listMessageLogs(60),
       activity: getRecentActivity(60),
       aiCooldowns: getAiProviderCooldowns(),
+      aiKnowledge: listAiKnowledge(),
+      pendingQuestions: listPendingQuestions('pending', 60),
       maxUploadMb: config.maxUploadMb,
       exposedWarning: config.host === '0.0.0.0' && !config.dashboardPassword,
     });
@@ -517,9 +525,27 @@ export function createServer({ whatsapp, scheduler }) {
     if (body.global_cooldown_seconds !== undefined) {
       patch.global_cooldown_seconds = Math.max(0, Math.min(3600, Number(body.global_cooldown_seconds) || 0));
     }
-    if (body.reply_delay_minutes !== undefined) {
+    if (body.reply_delay_seconds !== undefined) {
+      const secs = Number(body.reply_delay_seconds);
+      const clamped = Number.isFinite(secs) ? Math.max(0, Math.min(7200, Math.round(secs))) : 240;
+      patch.reply_delay_seconds = clamped;
+      patch.reply_delay_minutes = Math.round((clamped / 60) * 100) / 100;
+    } else if (body.reply_delay_minutes !== undefined) {
       const mins = Number(body.reply_delay_minutes);
-      patch.reply_delay_minutes = Number.isFinite(mins) ? Math.max(0, Math.min(120, Math.round(mins * 10) / 10)) : 4;
+      const clampedMins = Number.isFinite(mins) ? Math.max(0, Math.min(120, Math.round(mins * 10) / 10)) : 4;
+      patch.reply_delay_minutes = clampedMins;
+      patch.reply_delay_seconds = Math.round(clampedMins * 60);
+    }
+    if (body.reply_gap_min_seconds !== undefined) {
+      const v = Number(body.reply_gap_min_seconds);
+      patch.reply_gap_min_seconds = Number.isFinite(v) ? Math.max(0, Math.min(300, Math.round(v))) : 10;
+    }
+    if (body.reply_gap_max_seconds !== undefined) {
+      const v = Number(body.reply_gap_max_seconds);
+      patch.reply_gap_max_seconds = Number.isFinite(v) ? Math.max(0, Math.min(300, Math.round(v))) : 25;
+    }
+    if (patch.reply_gap_min_seconds !== undefined && patch.reply_gap_max_seconds !== undefined && patch.reply_gap_max_seconds < patch.reply_gap_min_seconds) {
+      patch.reply_gap_max_seconds = patch.reply_gap_min_seconds;
     }
     if (body.delay_applies_to && ['all', 'ai_only'].includes(body.delay_applies_to)) {
       patch.delay_applies_to = body.delay_applies_to;
@@ -633,6 +659,61 @@ export function createServer({ whatsapp, scheduler }) {
         attempts: result?.attempts || [],
         aiCooldowns: getAiProviderCooldowns(),
       });
+    }),
+  );
+
+  // قاعدة معرفة الذكاء الاصطناعي والأسئلة المعلّقة (مدرّب البوت)
+  app.get('/api/ai/knowledge', (_req, res) => {
+    res.json(listAiKnowledge());
+  });
+
+  app.post('/api/ai/knowledge', (req, res) => {
+    const question = String(req.body?.question || '').trim();
+    const answer = String(req.body?.answer || '').trim();
+    if (!answer) {
+      return res.status(400).json({ error: 'اكتب الإجابة أو المعلومة أولًا.' });
+    }
+    const created = createAiKnowledge({ question: question || 'معلومة عامة', answer, source: 'manual' });
+    recordActivity('info', 'ai', `تمت إضافة معلومة جديدة لمدرّب الذكاء الاصطناعي: ${created.question.slice(0, 60)}`);
+    res.status(201).json(created);
+  });
+
+  app.delete('/api/ai/knowledge/:id', (req, res) => {
+    deleteAiKnowledge(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/ai/pending-questions', (req, res) => {
+    const status = String(req.query?.status || 'pending');
+    res.json(listPendingQuestions(status, 60));
+  });
+
+  app.post('/api/ai/pending-questions/:id/answer', (req, res) => {
+    const answer = String(req.body?.answer || '').trim();
+    if (!answer) {
+      return res.status(400).json({ error: 'اكتب الإجابة أولًا عشان البوت يتعلمها.' });
+    }
+    const result = answerPendingQuestion(req.params.id, answer);
+    if (!result) return res.status(404).json({ error: 'السؤال غير موجود.' });
+    recordActivity('info', 'ai', `تعلّم البوت إجابة سؤال معلّق: ${result.pendingQuestion.question.slice(0, 60)}`);
+    res.json(result);
+  });
+
+  app.post('/api/ai/pending-questions/:id/dismiss', (req, res) => {
+    dismissPendingQuestion(req.params.id);
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/ai/coach',
+    asyncHandler(async (req, res) => {
+      const message = String(req.body?.message || '').trim();
+      if (!message) {
+        return res.status(400).json({ error: 'اكتب رسالتك للمدرّب أولًا.' });
+      }
+      const history = Array.isArray(req.body?.history) ? req.body.history : [];
+      const result = await chatWithAiCoach({ message, history, settings: getAllSettings() });
+      res.json({ ok: true, ...result });
     }),
   );
 

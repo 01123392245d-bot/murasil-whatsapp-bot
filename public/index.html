@@ -74,6 +74,11 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3h1V6a4 4 0 0 1 4-4Zm-2 5h4V6a2 2 0 1 0-4 0v1Zm-1 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg>
             <span>الترحيب والذكاء</span>
           </button>
+          <button class="nav-item" type="button" data-view="coach" id="nav-coach">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 1 9l11 6 9-4.91V17h2V9L12 3Zm-7 9.18V16l7 3.82L19 16v-3.82L12 16l-7-3.82Z"/></svg>
+            <span>تدريب الذكاء</span>
+            <span id="nav-coach-count" class="nav-count">0</span>
+          </button>
           <button class="nav-item" type="button" data-view="commands" id="nav-commands">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5Zm3.5 4.5L10 12l-2.5 2.5L9 16l4-4-4-4-1.5 1.5ZM12 15h4v2h-4v-2Z"/></svg>
             <span>الأوامر والجهات</span>
@@ -392,8 +397,15 @@
 
                 <div class="form-row">
                   <label class="field">
-                    <span>انتظار ردّك قبل الرد التلقائي (دقيقة، 0 = فوري)</span>
-                    <input type="number" id="set-reply-delay" min="0" max="120" step="0.5" placeholder="4" />
+                    <span>انتظار ردّك قبل الرد التلقائي (0 = فوري، لحد 120 د)</span>
+                    <input type="number" id="set-reply-delay-value" min="0" max="7200" step="1" placeholder="4" />
+                  </label>
+                  <label class="field">
+                    <span>الوحدة</span>
+                    <select id="set-reply-delay-unit">
+                      <option value="seconds">ثانية</option>
+                      <option value="minutes" selected>دقيقة</option>
+                    </select>
                   </label>
                   <label class="field">
                     <span>نطاق التأخير</span>
@@ -404,7 +416,29 @@
                   </label>
                 </div>
 
-                <p class="muted">لو ردّيت بنفسك (نص أو فويس أو صورة) قبل انتهاء المدة، البوت بيلغي الرد التلقائي فورًا ومش هيتدخل في المحادثة.</p>
+                <div class="filter-pills" id="delay-presets" aria-label="اختيارات سريعة للتأخير">
+                  <button type="button" class="pill" data-delay-sec="0">فوري</button>
+                  <button type="button" class="pill" data-delay-sec="15">15 ث</button>
+                  <button type="button" class="pill" data-delay-sec="30">30 ث</button>
+                  <button type="button" class="pill" data-delay-sec="60">1 د</button>
+                  <button type="button" class="pill" data-delay-sec="180">3 د</button>
+                  <button type="button" class="pill" data-delay-sec="240">4 د</button>
+                  <button type="button" class="pill" data-delay-sec="300">5 د</button>
+                  <button type="button" class="pill" data-delay-sec="600">10 د</button>
+                </div>
+
+                <div class="form-row">
+                  <label class="field">
+                    <span>أقل فاصل بين كل محادثة والتانية (ثانية)</span>
+                    <input type="number" id="set-gap-min" min="0" max="300" step="1" placeholder="10" />
+                  </label>
+                  <label class="field">
+                    <span>أقصى فاصل بين كل محادثة والتانية (ثانية)</span>
+                    <input type="number" id="set-gap-max" min="0" max="300" step="1" placeholder="25" />
+                  </label>
+                </div>
+
+                <p class="muted">لو كذا محادثة وصلتك في نفس الدقيقة، البوت بيرد عليهم <strong>واحدة واحدة بالترتيب</strong> بفاصل عشوائي مختلف بين كل محادثة والتانية — ولو ردّيت إنت بنفسك بيلغي فورًا.</p>
 
                 <div class="toggle-list">
                   <label class="toggle-item">
@@ -608,6 +642,77 @@
               <div id="ai-test-result" class="simulator-result hidden"></div>
             </div>
           </form>
+        </section>
+
+        <!-- 4.5) تدريب الذكاء الاصطناعي (AI Coach) -->
+        <section id="view-coach" class="view" aria-label="تدريب الذكاء الاصطناعي">
+          <div class="two-col">
+            <!-- شات تدريب الذكاء الاصطناعي -->
+            <div class="card stack-sm">
+              <div class="card-head">
+                <div>
+                  <h2>شات تدريب الذكاء الاصطناعي</h2>
+                  <p class="muted">كلّمه بالعامية وعلّمه تفاصيل شغلك وأسعارك وإزاي يرد على أي سؤال — هيحفظ المعلومات تلقائيًا.</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="coach-clear-chat-btn">مسح الشات</button>
+              </div>
+
+              <div id="coach-chat-log" class="coach-chat-log">
+                <div class="coach-msg coach-bot">
+                  أهلًا يا باشا! قولي تفاصيل شغلك أو أي سؤال ممكن ييجي على واتساب وإزاي عاوزني أرد عليه، وأنا هحفظه وأتعلمه فورًا.
+                </div>
+              </div>
+
+              <form id="coach-chat-form" class="coach-chat-form">
+                <textarea id="coach-chat-input" rows="2" placeholder="مثال: لو حد سأل عن التوصيل قول له متاح خلال 24 ساعة بـ 50 جنيه..." required></textarea>
+                <div class="button-row">
+                  <button type="submit" class="btn btn-primary" id="coach-send-btn">إرسال وتعليم</button>
+                  <button type="button" class="btn btn-outline" id="coach-mic-btn" title="إملاء صوتي بالمايك">🎤 إملاء صوتي</button>
+                </div>
+              </form>
+            </div>
+
+            <!-- الأسئلة المعلّقة -->
+            <div class="card stack-sm">
+              <div class="card-head">
+                <div>
+                  <h2>أسئلة وصلته ومحتاجة إجابتك</h2>
+                  <p class="muted">الأسئلة اللي جات على واتساب ومعرفش ردها أو تخطاها — اكتب إجابتها مرة واحدة وهيتعلمها على طول.</p>
+                </div>
+                <span class="badge badge-warn" id="pending-questions-badge">0</span>
+              </div>
+              <div id="pending-questions-list" class="stack-sm"></div>
+            </div>
+          </div>
+
+          <!-- إضافة مباشرة سريعة + قاعدة المعرفة -->
+          <div class="card stack-sm" style="margin-top:16px">
+            <div class="card-head">
+              <div>
+                <h2>سجّل له معلومة أو سؤال وجواب مباشر</h2>
+                <p class="muted">أي معلومة تضيفها هنا الذكاء الاصطناعي بيلتزم بيها فورًا في كل ردوده الجاية.</p>
+              </div>
+            </div>
+
+            <form id="knowledge-form" class="stack-sm">
+              <div class="form-row">
+                <label class="field">
+                  <span>السؤال أو الموضوع (اختياري)</span>
+                  <input type="text" id="kb-question" placeholder="مثال: مواعيد العمل / سعر الكشف / سياسة الاسترجاع" />
+                </label>
+                <label class="field">
+                  <span>الإجابة أو المعلومة الصحيحة</span>
+                  <input type="text" id="kb-answer" placeholder="مثال: بنشتغل كل يوم من 10 ص لـ 10 م ما عدا الجمعة" required />
+                </label>
+              </div>
+              <div class="button-row">
+                <button type="submit" class="btn btn-primary btn-sm">+ حفظ المعلومة</button>
+                <button type="button" class="btn btn-outline btn-sm" id="kb-mic-btn">🎤 تسجيل صوتي للإجابة</button>
+              </div>
+            </form>
+
+            <div id="knowledge-list" class="stack-sm" style="margin-top:8px"></div>
+          </div>
         </section>
 
         <!-- 5) أوامر واتساب والجهات -->

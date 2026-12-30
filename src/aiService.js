@@ -1,4 +1,4 @@
-import { getAllSettings } from './db.js';
+import { getAllSettings, listAiKnowledge, createAiKnowledge } from './db.js';
 import { recordActivity } from './logger.js';
 
 export const AI_SKIP_TOKEN = '[SKIP]';
@@ -144,8 +144,22 @@ function setCooldown(provider, status, errText, retryAfterHeader) {
 
 function buildSystemPrompt(settings, force) {
   const basePrompt = String(settings.ai_system_prompt || '').trim();
+  const parts = [];
+  if (basePrompt) parts.push(basePrompt);
+
+  try {
+    const knowledge = listAiKnowledge().slice(0, 60);
+    if (knowledge.length > 0) {
+      const lines = knowledge.map((k) => `- س: ${k.question}\n  ج: ${k.answer}`);
+      parts.push(`معلومات وقواعد تعلّمتها من صاحب الرقم (التزم بها بدقة ولا تخترع غيرها):\n${lines.join('\n')}`);
+    }
+  } catch {
+    // ignore if db not ready
+  }
+
   const shouldGuard = !force && Boolean(settings.skip_personal_requests);
-  return shouldGuard ? [basePrompt, PERSONAL_REQUEST_GUARD].filter(Boolean).join('\n\n') : basePrompt;
+  if (shouldGuard) parts.push(PERSONAL_REQUEST_GUARD);
+  return parts.join('\n\n');
 }
 
 async function callGemini({ userMessage, history, settings, systemPrompt }) {
@@ -379,3 +393,75 @@ export async function safeGenerateAiReply(args) {
   const res = await safeGenerateAiReplyDetailed(args);
   return res?.text || null;
 }
+
+/**
+ * استخراج أي عناصر معرفة تعلّمها المساعد أثناء محادثة التدريب بصيغة:
+ * [[LEARN: {"question":"...","answer":"..."}]]
+ */
+export function extractLearnedItems(rawText) {
+  const text = String(rawText || '');
+  const learned = [];
+  const regex = /\[\[LEARN:\s*(\{[\s\S]*?\})\s*\]\]/gi;
+  const cleaned = text
+    .replace(regex, (_match, jsonStr) => {
+      try {
+        const obj = JSON.parse(jsonStr);
+        if (obj && (obj.answer || obj.reply)) {
+          learned.push({
+            question: String(obj.question || obj.q || 'معلومة عامة').trim(),
+            answer: String(obj.answer || obj.reply || '').trim(),
+          });
+        }
+      } catch {
+        // ignore malformed learn block
+      }
+      return '';
+    })
+    .trim();
+  return { cleaned, learned };
+}
+
+export async function chatWithAiCoach({ message, history = [], settings = getAllSettings() }) {
+  const existing = listAiKnowledge().slice(0, 40);
+  const knowledgeSummary = existing.length
+    ? existing.map((k) => `- س: ${k.question} | ج: ${k.answer}`).join('\n')
+    : '(لسه مفيش معلومات محفوظة)';
+
+  const coachPrompt = [
+    'أنت «مدرّب مُراسِل بوت» — مساعد ذكي تتحدث مع صاحب رقم واتساب باللهجة المصرية الودودة والواضحة عشان تتعلم منه إزاي ترد على الناس مكانه.',
+    'مهمتك:',
+    '1) لو صاحب الرقم قالك معلومة أو سعر أو موعد أو سياسة أو طريقة رد على سؤال: أكّد إنك حفظتها، وفي آخر ردك اكتب سطر واحد لكل معلومة جديدة بالصيغة التالية حرفيًا:',
+    '[[LEARN: {"question":"السؤال أو الموضوع باختصار","answer":"الإجابة الدقيقة اللي هترد بيها على الناس"}]]',
+    '2) لو السؤال لسه ناقصه تفاصيل أو لو حابب تتأكد، اسأله سؤال واحد مختصر عشان تكمل معلوماتك.',
+    '3) متكتبش [[LEARN: ...]] إلا لو فعلًا فيه معلومة أو إجابة واضحة قالهالك صاحب الرقم.',
+    `المعلومات المحفوظة عندك حاليًا:\n${knowledgeSummary}`,
+  ].join('\n\n');
+
+  const coachSettings = {
+    ...settings,
+    ai_system_prompt: coachPrompt,
+    skip_personal_requests: false,
+  };
+
+  const res = await generateAiReplyDetailed({
+    userMessage: String(message || '').trim(),
+    history: Array.isArray(history) ? history.slice(-10) : [],
+    settings: coachSettings,
+    force: true,
+  });
+
+  const { cleaned, learned } = extractLearnedItems(res?.text || '');
+  const saved = [];
+  for (const item of learned) {
+    const row = createAiKnowledge({ question: item.question, answer: item.answer, source: 'coach_chat' });
+    if (row) saved.push(row);
+  }
+
+  return {
+    reply: cleaned || (saved.length ? 'تمام يا باشا، حفظت المعلومة دي وهستخدمها في الردود الجاية!' : ''),
+    provider: res?.provider || '',
+    model: res?.model || '',
+    saved,
+  };
+}
+

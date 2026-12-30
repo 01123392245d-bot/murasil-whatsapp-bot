@@ -20,7 +20,7 @@ import {
 import { config } from './config.js';
 import { baileysLogger, recordActivity } from './logger.js';
 import { emitEvent } from './events.js';
-import { upsertContact, addMessageLog, getContact, getAllSettings } from './db.js';
+import { upsertContact, addMessageLog, getContact, getAllSettings, addPendingQuestion } from './db.js';
 import { processIncomingMessage, matchPersonalRequestKeyword } from './replyEngine.js';
 import { handleSelfChatCommand } from './commands.js';
 import { normalizePhoneDigits } from './validation.js';
@@ -79,6 +79,9 @@ export class WhatsAppService {
 
     // طابور الردود المؤجلة بانتظار رد صاحب الرقم أولًا (chatJid -> entry)
     this.pendingAutoReplies = new Map();
+    // طابور إرسال متسلسل واحد تلو الآخر بفاصل عشوائي بين المحادثات
+    this.autoReplyQueue = [];
+    this.autoReplyQueueRunning = false;
 
     // طابور إرسال تسلسلي لتقليل خطر الحظر وتفادي الاندفاع المتزامن
     this.sendQueue = Promise.resolve();
@@ -98,7 +101,8 @@ export class WhatsAppService {
       user: this.user,
       lastError: this.lastError,
       reconnectAttempts: this.reconnectAttempts,
-      pendingAutoRepliesCount: this.pendingAutoReplies.size,
+      pendingAutoRepliesCount: this.pendingAutoReplies.size + this.autoReplyQueue.length,
+      autoReplyQueueCount: this.autoReplyQueue.length,
     };
   }
 
@@ -461,13 +465,19 @@ export class WhatsAppService {
       const matchedSkip = matchPersonalRequestKeyword(text, settings.skip_keywords);
       if (matchedSkip) {
         this._cancelPendingAutoReply([remoteJid, remoteJidAlt], `تم إلغاء الرد المؤجل (طلب/أمر شخصي: ${matchedSkip})`);
+        if (!isGroup) {
+          addPendingQuestion({ chatJid: remoteJid, senderName, question: text, reason: `personal_request:${matchedSkip}` });
+        }
         recordActivity('info', 'replies', `تم تخطي الرد على ${senderName || remoteJid} (طلب/أمر شخصي: ${matchedSkip})`);
         return;
       }
     }
 
-    const delayMinutes = Math.max(0, Number(settings.reply_delay_minutes || 0));
-    const delayMs = Math.round(delayMinutes * 60_000);
+    const delaySeconds =
+      settings.reply_delay_seconds !== undefined && settings.reply_delay_seconds !== null
+        ? Math.max(0, Number(settings.reply_delay_seconds) || 0)
+        : Math.max(0, Number(settings.reply_delay_minutes || 0) * 60);
+    const delayMs = Math.round(delaySeconds * 1000);
     const delayAppliesTo = settings.delay_applies_to === 'ai_only' ? 'ai_only' : 'all';
 
     if (delayMs > 0) {
@@ -574,39 +584,98 @@ export class WhatsAppService {
       timer: null,
     };
 
-    entry.timer = setTimeout(async () => {
+    entry.timer = setTimeout(() => {
       this.pendingAutoReplies.delete(chatJid);
-      emitEvent('whatsapp', this.getState());
-      if (this.shuttingDown || !this.isConnected()) return;
-      try {
-        const bundledText = entry.texts.join('\n');
-        const result = await processIncomingMessage({
-          chatJid: entry.chatJid,
-          senderName: entry.senderName,
-          text: bundledText,
-          isGroup: entry.isGroup,
-          dryRun: false,
-          mode: entry.mode,
-          skipQuickReplyCheck: entry.skipQuickReplyCheck,
-        });
-        if (result.reason === 'personal_request' || result.reason === 'ai_skipped_personal') {
-          recordActivity(
-            'info',
-            'replies',
-            `تم تخطي الرد المؤجل على ${entry.senderName || entry.chatJid} (طلب/أمر شخصي${result.matchedSkipKeyword ? `: ${result.matchedSkipKeyword}` : ''})`,
-          );
-          return;
-        }
-        await this._sendActions(entry.chatJid, entry.senderName, result.actions, entry.lastMsg);
-      } catch (err) {
-        recordActivity('error', 'whatsapp', `خطأ أثناء إرسال رد تلقائي مؤجل: ${err.message}`);
+      if (this.shuttingDown || !this.isConnected()) {
+        emitEvent('whatsapp', this.getState());
+        return;
       }
+      this.autoReplyQueue.push(entry);
+      emitEvent('whatsapp', this.getState());
+      this._drainAutoReplyQueue();
     }, delayMs);
 
     this.pendingAutoReplies.set(chatJid, entry);
     emitEvent('whatsapp', this.getState());
-    const minsLabel = Math.round((delayMs / 60_000) * 10) / 10;
-    recordActivity('info', 'replies', `تم تأجيل الرد على ${senderName || chatJid} لمدة ${minsLabel} د بانتظار ردّك أولًا`);
+    const delayLabel =
+      delayMs >= 60_000
+        ? `${Math.round((delayMs / 60_000) * 10) / 10} د`
+        : `${Math.round(delayMs / 1000)} ث`;
+    recordActivity('info', 'replies', `تم تأجيل الرد على ${senderName || chatJid} لمدة ${delayLabel} بانتظار ردّك أولًا`);
+  }
+
+  _getRandomGapMs(settings) {
+    const minSec = Math.max(0, Number(settings.reply_gap_min_seconds ?? 10) || 0);
+    const maxSec = Math.max(minSec, Number(settings.reply_gap_max_seconds ?? 25) || minSec);
+    if (maxSec <= 0) return 0;
+    const pickedSec = minSec + Math.random() * (maxSec - minSec);
+    return Math.round(pickedSec * 1000);
+  }
+
+  async _drainAutoReplyQueue() {
+    if (this.autoReplyQueueRunning) return;
+    this.autoReplyQueueRunning = true;
+    try {
+      while (this.autoReplyQueue.length > 0 && !this.shuttingDown && this.isConnected()) {
+        const entry = this.autoReplyQueue.shift();
+        emitEvent('whatsapp', this.getState());
+        try {
+          const bundledText = entry.texts.join('\n');
+          const result = await processIncomingMessage({
+            chatJid: entry.chatJid,
+            senderName: entry.senderName,
+            text: bundledText,
+            isGroup: entry.isGroup,
+            dryRun: false,
+            mode: entry.mode,
+            skipQuickReplyCheck: entry.skipQuickReplyCheck,
+          });
+          if (result.reason === 'personal_request' || result.reason === 'ai_skipped_personal') {
+            if (!entry.isGroup) {
+              addPendingQuestion({
+                chatJid: entry.chatJid,
+                senderName: entry.senderName,
+                question: bundledText,
+                reason: result.reason,
+              });
+            }
+            recordActivity(
+              'info',
+              'replies',
+              `تم تخطي الرد المؤجل على ${entry.senderName || entry.chatJid} (طلب/أمر شخصي${result.matchedSkipKeyword ? `: ${result.matchedSkipKeyword}` : ''})`,
+            );
+          } else if (result.actions.length === 0 && !entry.isGroup && result.reason === 'no_match') {
+            addPendingQuestion({
+              chatJid: entry.chatJid,
+              senderName: entry.senderName,
+              question: bundledText,
+              reason: 'no_match',
+            });
+          } else if (result.actions.length > 0) {
+            await this._sendActions(entry.chatJid, entry.senderName, result.actions, entry.lastMsg);
+          }
+        } catch (err) {
+          recordActivity('error', 'whatsapp', `خطأ أثناء إرسال رد تلقائي مؤجل: ${err.message}`);
+        }
+
+        // لو فيه محادثات تانية في الطابور، نستنى فاصل عشوائي مختلف قبل ما نرد على اللي بعدها
+        if (this.autoReplyQueue.length > 0 && !this.shuttingDown && this.isConnected()) {
+          const settings = getAllSettings();
+          const gapMs = this._getRandomGapMs(settings);
+          if (gapMs > 0) {
+            recordActivity(
+              'info',
+              'replies',
+              `فاصل بشري عشوائي ${Math.round(gapMs / 1000)} ث قبل الرد على المحادثة التالية (${this.autoReplyQueue.length} في الانتظار)`,
+            );
+            await sleep(gapMs);
+          }
+        }
+      }
+    } finally {
+      this.autoReplyQueueRunning = false;
+      emitEvent('whatsapp', this.getState());
+    }
   }
 
   _cancelPendingAutoReply(jids = [], logReason = '') {
@@ -626,6 +695,22 @@ export class WhatsAppService {
         }
       }
     }
+    const beforeLen = this.autoReplyQueue.length;
+    if (beforeLen > 0) {
+      this.autoReplyQueue = this.autoReplyQueue.filter((entry) => {
+        const matches =
+          candidates.has(entry.chatJid) ||
+          (entry.altJid && candidates.has(entry.altJid)) ||
+          [...candidates].some(
+            (c) => areJidsSameUser(c, entry.chatJid) || (entry.altJid && areJidsSameUser(c, entry.altJid)),
+          );
+        if (matches && logReason) {
+          recordActivity('info', 'replies', `${logReason} (${entry.senderName || entry.chatJid})`);
+        }
+        return !matches;
+      });
+      if (this.autoReplyQueue.length !== beforeLen) cancelled = true;
+    }
     if (cancelled) emitEvent('whatsapp', this.getState());
     return cancelled;
   }
@@ -635,6 +720,7 @@ export class WhatsAppService {
       clearTimeout(entry.timer);
     }
     this.pendingAutoReplies.clear();
+    this.autoReplyQueue = [];
   }
 
   async syncGroups() {
